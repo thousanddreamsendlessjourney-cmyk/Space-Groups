@@ -52,7 +52,9 @@ const point=(m,p)=>[m[0]*p[0]+m[4]*p[1]+m[8]*p[2]+m[12],m[1]*p[0]+m[5]*p[1]+m[9]
 const sub=(a,b)=>a.map((x,i)=>x-b[i]),add=(a,b)=>a.map((x,i)=>x+b[i]),scale=(a,s)=>a.map(v=>v*s),len=a=>Math.hypot(...a),norm=a=>scale(a,1/(len(a)||1));
 function rod(a,b,w){const delta=sub(b,a),l=len(delta),y=norm(delta),axis=Math.abs(y[1])>.92?[1,0,0]:[0,1,0],x=norm([axis[1]*y[2]-axis[2]*y[1],axis[2]*y[0]-axis[0]*y[2],axis[0]*y[1]-axis[1]*y[0]]),z=[x[1]*y[2]-x[2]*y[1],x[2]*y[0]-x[0]*y[2],x[0]*y[1]-x[1]*y[0]],p=scale(add(a,b),.5);
  return new Float32Array([x[0]*w,x[1]*w,x[2]*w,0,y[0]*l,y[1]*l,y[2]*l,0,z[0]*w,z[1]*w,z[2]*w,0,...p,1]);}
-const state={group:5,motif:'archer',volume:'oak',representation:'motif',family:'opaque',pattern:0,coverage:.22,sheetOpacity:.22,densityCoverage:.30,period:.6,radius:4,fadeStart:3,occupancy:.27,scaleMotif:false,quality:'safe',exterior:false,safety:true,fadeViewer:false,grid:true,ground:false,animate:false,sliceFollow:true,sectionY:1.2,fadeStyle:'contrast',origin:[0,1.38,-1.7],seedFrac:[.21,.34,.27],seed:mid(),safeRadius:0,seedRadius:1,selected:null,dirty:true,anchor:0,menu:false,menuRow:0,sliceAuto:false,followCenter:[0,0,0],fadeAnchor:null,instances:[],sceneCount:0,fadeEnd:6};
+const MOTIFS=Array.from($('motif').options,o=>o.value);
+const MAX_RADIUS=Number($('radius').max);
+const state={spherical:false,autoFade:true,group:5,motif:'archer',volume:'oak',representation:'motif',family:'opaque',pattern:0,coverage:.22,sheetOpacity:.22,densityCoverage:.30,period:.6,radius:4,fadeStart:3,occupancy:.27,scaleMotif:false,quality:'safe',exterior:false,safety:true,fadeViewer:false,grid:true,ground:false,animate:false,sliceFollow:true,sectionY:1.2,fadeStyle:'contrast',origin:[0,1.38,-1.7],seedFrac:[.21,.34,.27],seed:mid(),safeRadius:0,seedRadius:1,selected:null,dirty:true,anchor:0,menu:false,menuRow:0,sliceAuto:false,followCenter:[0,0,0],fadeAnchor:null,sceneCount:0,fadeEnd:6};
 const player={x:0,y:0,z:0,yaw:0,pitch:0,speed:1.15};
 let session=null,ref=null,lastFrame=0,trackHead=null,trackFrame=null,keys=new Set(),pressed=new Map(),menuPose=mid(),drag=false,dragLast=null,grab=null,nearSelected=-1,texLoaded=false,toastTime=0;
 wire(); // Populate controls before compiling WebGL shaders.
@@ -63,12 +65,30 @@ const VS=`#version 300 es
 precision highp float;
 layout(location=0) in vec3 aPos;layout(location=1) in vec3 aNormal;layout(location=2) in vec2 aUV;
 layout(location=3) in vec4 iM0;layout(location=4) in vec4 iM1;layout(location=5) in vec4 iM2;layout(location=6) in vec4 iM3;layout(location=7) in vec3 iTint;layout(location=8) in vec3 iCell;
+// The group has at most 192 operations. Each cell shares this 12 KiB table.
+layout(std140) uniform Orbit { mat4 operations[192]; };
+uniform int uOrder;
+uniform bool uRadial;
+uniform vec3 uFadePoint;
 uniform mat4 uVP,uSeed;uniform mat3 uInvBasis;uniform vec3 uViewerCell,uOrigin;uniform float uPeriod,uFadeStart,uFadeEnd;uniform int uIsMotif,uFadeStyle;
 out vec3 vNormal,vTint,vPos;out vec2 vUV;out float vFade;
-void main(){mat4 gm=mat4(iM0,iM1,iM2,iM3);mat4 model=gm*uSeed;vec4 wp=model*vec4(aPos,1.);vPos=wp.xyz;vNormal=normalize(transpose(inverse(mat3(model)))*aNormal);vTint=iTint;vUV=aUV;
+void main(){
+ mat4 gm=mat4(iM0,iM1,iM2,iM3);
+ if(uOrder>0){
+  gm=operations[gl_InstanceID % uOrder];
+  gm[3].xyz+=iCell;
+ }
+ mat4 model=gm*uSeed;
+ vec4 wp=model*vec4(aPos,1.);
+ vPos=wp.xyz;
+ // Motif rotations and reflections preserve the metric and scale uniformly.
+ vNormal=normalize((uOrder>0?mat3(model):transpose(inverse(mat3(model))))*aNormal);
+ vTint=uOrder>0?vec3(1.):iTint;
+ vUV=aUV;
 vec3 originOfCopy=(model*vec4(0.,0.,0.,1.)).xyz;
 vec3 fractional=uInvBasis*(originOfCopy-uOrigin)/uPeriod;
-float tax=abs(fractional.x-uViewerCell.x)+abs(fractional.y-uViewerCell.y)+abs(fractional.z-uViewerCell.z);
+float tax=uRadial ? distance(originOfCopy,uFadePoint)/uPeriod :
+ abs(fractional.x-uViewerCell.x)+abs(fractional.y-uViewerCell.y)+abs(fractional.z-uViewerCell.z);
 float t=clamp((tax-uFadeStart)/max(.001,uFadeEnd-uFadeStart),0.,1.);
 vFade=uIsMotif==0?1.:(uFadeStyle==4?(tax<=uFadeEnd?1.:0.):1.-t*t*(3.-2.*t));
 gl_Position=uVP*wp;
@@ -194,14 +214,27 @@ precision highp float;layout(location=0) in vec2 aXY;uniform mat4 uVP,uModel;out
 const uiFS=`#version 300 es
 precision mediump float;in vec2 vUV;uniform sampler2D uTex;out vec4 outColor;void main(){outColor=texture(uTex,vec2(vUV.x,1.-vUV.y));}`;
 const meshShader=compile(VS,FS),sliceShader=compile(planeVS,planeFS),floorShader=compile(floorVS,floorFS),exteriorShader=compile(exteriorVS,exteriorFS),uiShader=compile(uiVS,uiFS),un=(p,n)=>gl.getUniformLocation(p,n);
-const mU={vp:un(meshShader,'uVP'),seed:un(meshShader,'uSeed'),viewer:un(meshShader,'uViewerCell'),origin:un(meshShader,'uOrigin'),period:un(meshShader,'uPeriod'),s0:un(meshShader,'uFadeStart'),s1:un(meshShader,'uFadeEnd'),txt:un(meshShader,'uTextured'),mode:un(meshShader,'uFadeStyle'),fill:un(meshShader,'uIsFill'),motif:un(meshShader,'uIsMotif'),cover:un(meshShader,'uCoverageThreshold'),tex:un(meshShader,'uTex'),volume:un(meshShader,'uVolume'),light:un(meshShader,'uLight'),panelSym:un(meshShader,'uPanelSym'),group:un(meshShader,'uGroup'),basisInv:un(meshShader,'uInvBasis'),basisInvV:un(meshShader,'uInvBasis')};
+const orbitBuffer=gl.createBuffer();
+gl.bindBuffer(gl.UNIFORM_BUFFER,orbitBuffer);
+gl.bufferData(gl.UNIFORM_BUFFER,192*64,gl.DYNAMIC_DRAW);
+gl.uniformBlockBinding(meshShader,gl.getUniformBlockIndex(meshShader,'Orbit'),0);
+gl.bindBufferBase(gl.UNIFORM_BUFFER,0,orbitBuffer);
+const mU={order:un(meshShader,'uOrder'),radial:un(meshShader,'uRadial'),fadePoint:un(meshShader,'uFadePoint'),vp:un(meshShader,'uVP'),seed:un(meshShader,'uSeed'),viewer:un(meshShader,'uViewerCell'),origin:un(meshShader,'uOrigin'),period:un(meshShader,'uPeriod'),s0:un(meshShader,'uFadeStart'),s1:un(meshShader,'uFadeEnd'),txt:un(meshShader,'uTextured'),mode:un(meshShader,'uFadeStyle'),fill:un(meshShader,'uIsFill'),motif:un(meshShader,'uIsMotif'),cover:un(meshShader,'uCoverageThreshold'),tex:un(meshShader,'uTex'),volume:un(meshShader,'uVolume'),light:un(meshShader,'uLight'),panelSym:un(meshShader,'uPanelSym'),group:un(meshShader,'uGroup'),basisInv:un(meshShader,'uInvBasis'),basisInvV:un(meshShader,'uInvBasis')};
 const sU={vp:un(sliceShader,'uVP'),plane:un(sliceShader,'uPlane'),origin:un(sliceShader,'uOrigin'),period:un(sliceShader,'uPeriod'),cover:un(sliceShader,'uCoverageThreshold'),volume:un(sliceShader,'uVolume'),basisInv:un(sliceShader,'uInvBasis')};
 const uiU={vp:un(uiShader,'uVP'),model:un(uiShader,'uModel'),tex:un(uiShader,'uTex')};
 const fU={vp:un(floorShader,'uVP'),model:un(floorShader,'uModel'),center:un(floorShader,'uCenter'),near:un(floorShader,'uNear'),far:un(floorShader,'uFar')};
 const eU={vp:un(exteriorShader,'uVP'),box:un(exteriorShader,'uBox'),volume:un(exteriorShader,'uVolume'),origin:un(exteriorShader,'uOrigin'),eye:un(exteriorShader,'uEye'),period:un(exteriorShader,'uPeriod'),basisInv:un(exteriorShader,'uInvBasis'),threshold:un(exteriorShader,'uThreshold')};
-function mesh(geom){const vao=gl.createVertexArray();gl.bindVertexArray(vao);const vert=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,vert);gl.bufferData(gl.ARRAY_BUFFER,geom.v,gl.STATIC_DRAW);for(let i=0;i<3;i++){gl.enableVertexAttribArray(i);gl.vertexAttribPointer(i,i===2?2:3,gl.FLOAT,false,32,i===0?0:i===1?12:24);}
+function mesh(geom,orbit=false){const vao=gl.createVertexArray();gl.bindVertexArray(vao);const vert=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,vert);gl.bufferData(gl.ARRAY_BUFFER,geom.v,gl.STATIC_DRAW);for(let i=0;i<3;i++){gl.enableVertexAttribArray(i);gl.vertexAttribPointer(i,i===2?2:3,gl.FLOAT,false,32,i===0?0:i===1?12:24);}
 const ib=gl.createBuffer();gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,ib);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,geom.i,gl.STATIC_DRAW);
 const instance=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,instance);gl.bufferData(gl.ARRAY_BUFFER,88,gl.DYNAMIC_DRAW);
+if(orbit){
+ // One translation per conventional cell, advanced once per group order.
+ gl.enableVertexAttribArray(8);
+ gl.vertexAttribPointer(8,3,gl.FLOAT,false,12,0);
+ gl.vertexAttribDivisor(8,1);
+ gl.bindVertexArray(null);
+ return {vao,instance,count:geom.i.length,instances:0,orbit:true};
+}
 for(let i=0;i<4;i++){gl.enableVertexAttribArray(3+i);gl.vertexAttribPointer(3+i,4,gl.FLOAT,false,88,i*16);gl.vertexAttribDivisor(3+i,1);}gl.enableVertexAttribArray(7);gl.vertexAttribPointer(7,3,gl.FLOAT,false,88,64);gl.vertexAttribDivisor(7,1);gl.enableVertexAttribArray(8);gl.vertexAttribPointer(8,3,gl.FLOAT,false,88,76);gl.vertexAttribDivisor(8,1);gl.bindVertexArray(null);
 return {vao,instance,count:geom.i.length,instances:0,records:[]};}
 function boxGeom(){const v=[],idx=[],face=(n,corners)=>{const at=v.length/8;for(const p of corners)v.push(...p,...n,0,0);idx.push(at,at+1,at+2,at,at+2,at+3);};
@@ -237,8 +270,96 @@ async function loadBinary(file){if(location.protocol==='file:'){const data=embed
  try{const response=await fetch(file);if(!response.ok)throw Error('HTTP '+response.status+' loading '+file);return await response.arrayBuffer();}
  catch(e){const fallback=embeddedBytes(file);if(fallback)return fallback;throw e;}}
 function loadImg(file){return new Promise((resolve,reject)=>{const im=new Image();im.onload=()=>resolve(makeTex(im));im.onerror=()=>{if(!im.dataset.embeddedRetry && EMBEDDED[file]){im.dataset.embeddedRetry='1';im.src='data:image/png;base64,'+EMBEDDED[file];return;}reject(Error('Missing '+file));};im.src=(location.protocol==='file:'||!navigator.onLine)&&EMBEDDED[file]?'data:image/png;base64,'+EMBEDDED[file]:file;});}
-async function loadAssets(){const paths=['target','tree','archer'];for(const name of paths){const data=await loadBinary(`assets/${name}.mesh`),dv=new DataView(data),n=dv.getUint32(0,true),count=dv.getUint32(4,true);const v=new Float32Array(data.slice(8,8+n*32)),i=new Uint16Array(data.slice(8+n*32,8+n*32+count*2));motifs[name]=mesh({v,i});demoMeshes[name]=mesh({v,i});upload(demoMeshes[name],[rec(mid(),[1.1,.92,.55],[0,0,0])]);motifs[name].radius=Math.max(...Array.from({length:n},(_,k)=>Math.hypot(v[k*8],v[k*8+1],v[k*8+2])));}
-texture.forest=await loadImg('assets/forest_colormap.png');for(const type of ['opaque','line'])for(let i=0;i<5;i++)texture[type+i]=await loadImg(`assets/${type}_${(type==='opaque'?[7,12,16,23,27]:[2,7,12,18,25])[i].toString().padStart(2,'0')}.png`);
+// Original low-poly motifs use one shared nearest-filtered color strip. The
+// magnet's UV crosses the first two swatches halfway along its local x axis.
+function motifPalette(){
+ const colors=new Uint8Array([
+  82,178,255,255, 255,100,87,255, 255,193,68,255, 69,239,213,255,
+  255,99,157,255, 175,242,90,255, 122,138,255,255, 255,255,255,255
+ ]);
+ const tex=gl.createTexture();
+ gl.bindTexture(gl.TEXTURE_2D,tex);
+ gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,8,1,0,gl.RGBA,gl.UNSIGNED_BYTE,colors);
+ gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);
+ gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
+ return tex;
+}
+function simpleGeometry(name){
+ const vertices=[],indices=[];
+ function face(points,color){
+  const start=vertices.length/8;
+  const [a,b,c]=points, u=sub(b,a),v=sub(c,a);
+  const n=norm([u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0]]);
+  for(const p of points){
+   const swatch=typeof color==='function'?color(p):color;
+   vertices.push(...p,...n,(swatch+.5)/8,.5);
+  }
+  for(let j=2;j<points.length;j++)indices.push(start,start+j-1,start+j);
+ }
+ function box(size,center,color,rotation=mid(),omit=[]){
+  const cube=boxGeom();
+  for(let i=0;i<cube.v.length;i+=32){
+   if(omit.includes(i/32))continue;
+   const corners=[];
+   for(let j=i;j<i+32;j+=8)
+    corners.push(point(rotation,size.map((dim,k)=>center[k]+dim*cube.v[j+k])));
+   face(corners,color);
+  }
+ }
+ if(name==='magnet'){
+  // At 27% occupancy this matches the report's 0.204 x 0.058 x 0.052 periods.
+  const size=[.204,.058,.052].map(x=>x/.27);
+  box(size,[0,0,0],p=>p[0]/size[0]+.5);
+ }else if(name==='diamond'){
+  const equator=[[.30,0,0],[0,.30,0],[-.30,0,0],[0,-.30,0]];
+  for(let i=0;i<4;i++){
+   const a=equator[i],b=equator[(i+1)%4];
+   face([a,b,[0,0,.30]],2);
+   face([b,a,[0,0,-.30]],2);
+  }
+ }else if(name==='frame'){
+  // Four mitered sections share edges. The opening is real geometry.
+  const ring=(r,z)=>[[-r,-r,z],[r,-r,z],[r,r,z],[-r,r,z]];
+  const loops=[ring(.34,.045),ring(.23,.045),ring(.23,-.045),ring(.34,-.045)];
+  for(let i=0;i<4;i++)for(let j=0;j<4;j++){
+   const a=loops[i],b=loops[(i+1)%4],k=(j+1)%4;
+   face([a[j],a[k],b[k],b[j]],3);
+  }
+ }else if(name==='tripod'){
+  // Three differently colored positive axes make reflections distinguishable.
+  const tilt=mm(rx(.45),ry(-.58)),w=.095;
+  // boxGeom face order is +Z, -Z, +X, -X, +Y, -Y. Leave the joints open
+  // to avoid coplanar surfaces and flicker between different colors.
+  box([w,w,w],[-.12,-.12,-.12],7,tilt,[0,2,4]);
+  for(let i=0;i<3;i++){
+   const size=[w,w,w],center=[-.12,-.12,-.12];
+   size[i]=.48-w/2;center[i]=.12+w/4;
+   box(size,center,4+i,tilt,[[3],[5],[1]][i]);
+  }
+ }else throw Error('Unknown motif '+name);
+ return {v:new Float32Array(vertices),i:new Uint16Array(indices)};
+}
+function registerMotif(name,geom,tex){
+ const model=motifs[name]=mesh(geom,true);
+ demoMeshes[name]=mesh(geom);
+ model.texture=tex;
+ model.radius=0;
+ for(let j=0;j<geom.v.length;j+=8)
+  model.radius=Math.max(model.radius,Math.hypot(geom.v[j],geom.v[j+1],geom.v[j+2]));
+}
+async function loadAssets(){
+ texture.forest=await loadImg('assets/forest_colormap.png');
+ const palette=motifPalette();
+ for(const name of MOTIFS){
+  if(!['archer','target','tree'].includes(name)){
+   registerMotif(name,simpleGeometry(name),palette);
+   continue;
+  }
+  const data=await loadBinary(`assets/${name}.mesh`), dv=new DataView(data);
+  const n=dv.getUint32(0,true), count=dv.getUint32(4,true);
+  registerMotif(name,{v:new Float32Array(data,8,n*8),i:new Uint16Array(data,8+n*32,count)},texture.forest);
+ }
+ for(const type of ['opaque','line'])for(let i=0;i<5;i++)texture[type+i]=await loadImg(`assets/${type}_${(type==='opaque'?[7,12,16,23,27]:[2,7,12,18,25])[i].toString().padStart(2,'0')}.png`);
 // Keep all solid fields available for immediate menu switching, including file:// usage.
 for(const kind of ['oak','walnut','strata']){
  const deflated=await loadBinary('assets/volume_'+kind+'.zlib');
@@ -321,14 +442,14 @@ function changeGroup(i){
  state.group=(i+GROUPS.length)%GROUPS.length;volumeDirty=true;
  if(state.quality==='safe'||state.quality==='balanced'){
   const r=safeCrop()+(state.quality==='balanced'?1:0);
-  state.radius=r;state.fadeStart=Math.max(0,r-2);
+  state.radius=r;state.fadeStart=Math.max(0,r-2);state.autoFade=true;
  }
  state.seedFrac=state.safety?[.211,.347,.273]:[0,0,0];resetSeed();
  state.dirty=true;if($('group'))rebuildGroupList();syncUI();notify('#'+GROUPS[state.group].id+' '+GROUPS[state.group].short+' · '+GROUPS[state.group].system);
 }
 function initialPose(){return mt(...cellPosition(state.seedFrac));}
 function safeSize(){const ops=GROUPS[state.group].ops,p=state.seedFrac;const centers=[];for(const o of ops)for(let x=-1;x<=1;x++)for(let y=-1;y<=1;y++)for(let z=-1;z<=1;z++){const v=rV(o.r,p);centers.push([v[0]+o.t[0]+x,v[1]+o.t[1]+y,v[2]+o.t[2]+z]);}let min=Infinity;for(const q of centers){const d=len(latticeVector(sub(q,p)));if(d>1e-5)min=Math.min(min,d);}return min;}
-function defaultSize(){const rad=state.motif==='archer'?motifs.archer?.radius:state.motif==='tree'?motifs.tree?.radius:state.motif==='target'?motifs.target?.radius:Math.SQRT1_2;
+function defaultSize(){const rad=motifs[state.motif]?.radius;
 const desired=state.period*state.occupancy;return state.safety?Math.min(desired,Math.max(.01,safeSize()*.48/(rad||.8))):desired;}
 function resetSeed(){state.seedFrac=state.safety?[.211,.347,.273]:[0,0,0];grab=null;state.canonKey=null;state.animBase=null;state.animPhase=0;const p=initialPose();state.seed=mm(p,ms(defaultSize()));state.dirty=true;}
 function resetAll(){player.x=0;player.y=0;player.z=0;player.yaw=0;player.pitch=0;state.origin=[0,1.38,-1.7];state.fadeAnchor=null;resetSeed();notify('Seed and view reset');}
@@ -338,8 +459,133 @@ function cellOp(c,o){
  const t=add(state.origin,latticeVector(add(c,o.t)));
  return affine(R,sub(t,rV(R,state.origin)));
 }
+// Keep cells on the CPU and apply the group on the GPU. In particular a
+// 192-operation cell sends the same three floats as a one-operation cell.
+let orbit=null;
+function updateOperations(){
+ const g=GROUPS[state.group],seed=worldFrac(state.seed.subarray(12,15));
+ let changed=false;
+ for(let i=0;i<g.order;i++){
+  const op=g.ops[i],p=add(rV(op.r,seed),op.t),shift=p.map(Math.floor);
+  const prev=orbit.ops[i];
+  if(!prev||shift.some((x,j)=>x!==prev.shift[j])){
+   // Wrap the center into this cell, preserving the original linear action.
+   orbit.matrices.set(cellOp(scale(shift,-1),op),16*i);
+   changed=true;
+  }
+  orbit.ops[i]={shift,offset:sub(p,shift)};
+ }
+ if(changed){
+  gl.bindBuffer(gl.UNIFORM_BUFFER,orbitBuffer);
+  gl.bufferSubData(gl.UNIFORM_BUFFER,0,orbit.matrices);
+ }
+}
+function cropDistance(x,y,z){
+ if(!state.spherical)return Math.abs(x)+Math.abs(y)+Math.abs(z);
+ const b=GROUPS[state.group].basis;
+ return Math.hypot(b[0]*x+b[1]*y+b[2]*z,b[3]*x+b[4]*y+b[5]*z,b[6]*x+b[7]*y+b[8]*z);
+}
+function buildOrbit(fadePoint){
+ const g=GROUPS[state.group],R=state.radius,center=worldFrac(fadePoint);
+ const cellCenter=state.followCenter.map(x=>x+.5);
+ const anchor=state.fadeViewer?cellCenter:center;
+ // Corner bounds also cover oblique cells. The inverse basis gives the
+ // maximum extent of a world-space sphere along each fractional coordinate.
+ const limits=[0,1,2].map(i=>Math.ceil(R*(state.spherical?len(g.basisInv.slice(i*3,i*3+3)):1)));
+ let halfDiagonal=0;
+ for(const y of [-.5,.5])for(const z of [-.5,.5])
+  halfDiagonal=Math.max(halfDiagonal,len(latticeVector([.5,y,z])));
+ const half=state.spherical?halfDiagonal/state.period:1.5;
+ const guard=state.fadeViewer?half:0;
+ orbit={ops:[],matrices:new Float32Array(16*g.order),cells:[],halfDiagonal,dirty:true,
+  startCell:state.followCenter,shift:[0,0,0],translation:[0,0,0]};
+ updateOperations();
+ let count=0;
+ const [cx,cy,cz]=state.followCenter,[a,b,c]=limits;
+ for(let x=cx-a;x<=cx+a;x++)for(let y=cy-b;y<=cy+b;y++)for(let z=cz-c;z<=cz+c;z++){
+  const distance=cropDistance(x+.5-anchor[0],y+.5-anchor[1],z+.5-anchor[2]);
+  if(distance>R+half+guard+.0001)continue;
+  let n=0;
+  if(state.fadeViewer||grab||distance+half<=R)n=g.order;
+  else for(const {offset:p} of orbit.ops){
+   if(cropDistance(x+p[0]-center[0],y+p[1]-center[1],z+p[2]-center[2])<=R+.0001)n++;
+  }
+  // A moving seed or fade can bring another center into this cell before
+  // the next rebuild. The vertex shader applies the exact cutoff every frame.
+  if(!n)continue;
+  const cell=[x,y,z],offset=latticeVector(cell);
+  orbit.cells.push({cell,offset,center:cellPosition([x+.5,y+.5,z+.5])});
+  count+=n;
+ }
+ orbit.visible=new Float32Array(3*orbit.cells.length);
+ const obj=motifs[state.motif];
+ gl.bindVertexArray(obj.vao);
+ gl.vertexAttribDivisor(8,g.order);
+ gl.bindVertexArray(null);
+ state.sceneCount=count;
+}
+function frustumPlanes(vp){
+ const planes=[];
+ for(let i=0;i<3;i++)for(const sign of [-1,1]){
+  const p=[0,4,8,12].map(j=>vp[j+3]+sign*vp[j+i]);
+  const length=Math.hypot(p[0],p[1],p[2]);
+  if(length>0)planes.push(p.map(x=>x/length));
+ }
+ return planes;
+}
+function intersectsView(planes,center,radius){
+ const [x,y,z]=center;
+ for(const p of planes)if(p[0]*x+p[1]*y+p[2]*z+p[3]<-radius)return false;
+ return true;
+}
+function prepareOrbit(views){
+ if(!orbit||state.representation!=='motif')return;
+ const obj=motifs[state.motif],frusta=views.map(frustumPlanes);
+ // In follow mode cell crossings only translate the cached pool. Move the
+ // clipping planes into the same space instead of rebuilding all the cells.
+ const shift=orbit.translation;
+ for(const planes of frusta)for(const p of planes)
+  p[3]+=p[0]*shift[0]+p[1]*shift[1]+p[2]*shift[2];
+ const radius=orbit.halfDiagonal+obj.radius*Math.hypot(state.seed[0],state.seed[1],state.seed[2]);
+ const offsets=orbit.visible;
+ let changed=orbit.dirty,n=0;
+ for(const cell of orbit.cells){
+  let visible=false;
+  for(const planes of frusta)if(intersectsView(planes,cell.center,radius)){visible=true;break;}
+  if(!visible)continue;
+  for(let j=0;j<3;j++){
+   const x=Math.fround(cell.offset[j]+shift[j]);
+   if(offsets[n]!==x)changed=true;
+   offsets[n++]=x;
+  }
+ }
+ const instances=n/3*GROUPS[state.group].order;
+ if(changed||instances!==obj.instances){
+  obj.instances=instances;
+  if(n){
+   gl.bindBuffer(gl.ARRAY_BUFFER,obj.instance);
+   gl.bufferData(gl.ARRAY_BUFFER,offsets,gl.DYNAMIC_DRAW,0,n);
+  }
+  orbit.dirty=false;
+ }
+}
+// Materialize an individual operation only on demand for a grab.
+function* nearbyInstances(position,reach){
+ if(!orbit)return;
+ const g=GROUPS[state.group],anchor=worldFrac(state.fadeViewer&&trackHead?trackHead.subarray(12,15):state.fadeAnchor);
+ const local=sub(position,orbit.translation);
+ for(const item of orbit.cells){
+  if(len(sub(item.center,local))>reach+orbit.halfDiagonal)continue;
+  const cell=add(item.cell,orbit.shift);
+  for(let i=0;i<g.order;i++){
+   const {offset,shift}=orbit.ops[i],d=sub(add(cell,offset),anchor);
+   if(cropDistance(...d)>state.radius+.0001)continue;
+   yield {m:cellOp(sub(cell,shift),g.ops[i]),center:cellPosition(add(cell,offset))};
+  }
+ }
+}
 function regen(){if(loading)return;state.dirty=false;
-const motifRecords=[],rodRecords=[],sheetRecords=[],group=GROUPS[state.group],L=state.period,R=state.radius;
+const rodRecords=[],sheetRecords=[],L=state.period,R=state.radius;
 if(state.representation==='slice'&&volumeDirty)rebuildVolume();
 const camera=trackHead?Array.from(trackHead.slice(12,15)):[player.x,player.y+1.64,player.z];
 if(!state.fadeAnchor)state.fadeAnchor=cellPosition([.5,.5,.5]);
@@ -347,6 +593,7 @@ const fadePoint=state.fadeViewer?camera:state.fadeAnchor;
 const poolCenter=worldFrac(fadePoint).map(Math.floor);state.followCenter=poolCenter;
 // Include a one-cell halo so a cutoff at radius=1 is still fully represented.
 const poolR=R+1,cells=[];
+if(state.grid||state.representation==='sheet')
 for(let x=-poolR;x<=poolR;x++)for(let y=-poolR;y<=poolR;y++)for(let z=-poolR;z<=poolR;z++){
  const tax=Math.abs(x)+Math.abs(y)+Math.abs(z);if(tax>poolR)continue;
  const c=[x+poolCenter[0],y+poolCenter[1],z+poolCenter[2]];cells.push({c,tax});}
@@ -354,29 +601,52 @@ for(const {c,tax} of cells){
  if(state.grid&&tax<=R){for(let a=0;a<3;a++){
   const p=cellPosition(c),next=cellPosition(c.map((x,k)=>x+(k===a?1:0)));
   rodRecords.push(rec(rod(p,next,L*.005),[.31,.33,.36],c));}}
- if(state.representation==='motif')for(let k=0;k<group.ops.length;k++){
-  const operator=cellOp(c,group.ops[k]);
-  const center=point(mm(operator,state.seed),[0,0,0]);
-  const fractional=worldFrac(center),viewer=worldFrac(fadePoint);
-  const distance=Math.abs(fractional[0]-viewer[0])+Math.abs(fractional[1]-viewer[1])+Math.abs(fractional[2]-viewer[2]);
-  // Do not submit instances that the fade shader would discard entirely.
-  if(distance<=R+.0001)motifRecords.push(rec(operator,[1,1,1],c,{opIndex:k,op:group.ops[k]}));
- }
  if(state.representation==='sheet')
   sheetRecords.push(rec(mm(mt(...cellPosition(c)),cellBasis()),[1,1,1],c));
 }
-state.instances=motifRecords;state.effectiveRadius=R;
-state.sceneCount=state.representation==='motif'?motifRecords.length:state.representation==='sheet'?sheetRecords.length:0;
-for(const m of Object.values(motifs))upload(m,motifRecords);
+orbit=null;
+state.effectiveRadius=R;
+state.sceneCount=sheetRecords.length;
+if(state.representation==='motif')buildOrbit(fadePoint);
 if(state.representation==='sheet'){sheetRecordsSorted=sheetRecords;lastSheetEye=null;upload(ensureSheetMesh(state.group),sheetRecords);}
 upload(rods,rodRecords);syncStats();}
-function syncStats(){const g=GROUPS[state.group];$('status').textContent=`${g.system.toUpperCase()} · ${g.symbol} · #${g.id} · ${g.ops.length} operations\n${state.sceneCount.toLocaleString()} loaded instances · ${Math.round(state.period*100)} cm cell scale\n${state.safety?'Safe initial placement':'Free initial placement'} · ${state.representation==='slice'?'Solid '+state.volume+' / section':state.representation==='sheet'?'Full fundamental-face orbit':'3D motif orbit'}${state.sceneCount>20000?'\nHigh instance count: reduce radius if Quest performance drops':''}`;}
+function syncStats(){
+ $('radiusHint').textContent=heavyCrop()?'Large crop · reduce the radius if movement stutters.':'';
+ const g=GROUPS[state.group];$('status').textContent=`${g.system.toUpperCase()} · ${g.symbol} · #${g.id} · ${g.ops.length} operations\n${state.sceneCount.toLocaleString()} ${state.representation==='motif'&&(state.fadeViewer||grab)?'buffered':'loaded'} instances · ${Math.round(state.period*100)} cm cell scale\n${state.safety?'Safe initial placement':'Free initial placement'} · ${state.representation==='slice'?'Solid '+state.volume+' / section':state.representation==='sheet'?'Full fundamental-face orbit':'3D motif orbit'}${state.sceneCount>20000?'\nHigh instance count: reduce radius if Quest performance drops':''}`;}
+function heavyCrop(){
+ return state.radius>8 || (state.representation==='motif'&&state.radius>safeCrop()&&GROUPS[state.group].order>=24);
+}
 function syncUI(){for(const [id,value] of Object.entries({group:state.group,motif:state.motif,volume:state.volume,representation:state.representation,family:state.family,pattern:state.pattern,coverage:state.coverage*100,period:state.period,radius:state.radius,fadeStart:state.fadeStart,occupancy:state.occupancy*100,sectionY:state.sectionY,fadeStyle:state.fadeStyle,quality:state.quality}))$(id).value=String(value);
-for(const k of ['safety','fadeViewer','grid','ground','animate','sliceFollow','exterior'])$(k).checked=state[k];
+$('sphereRow').hidden=state.representation!=='motif';
+for(const k of ['spherical','safety','fadeViewer','grid','ground','animate','sliceFollow','exterior'])$(k).checked=state[k];
 $('periodValue').textContent=state.period.toFixed(2)+' m';$('radiusValue').textContent=state.radius+' periods';$('fadeStartValue').textContent=state.fadeStart+' periods';$('occupancyValue').textContent=Math.round(state.occupancy*100)+'% of cell';$('sectionYValue').textContent=state.sectionY.toFixed(2)+' m';$('coverageValue').textContent=Math.round(state.coverage*100)+'%';$('coverageLabel').textContent='Wall opacity';
 $('volumeRow').hidden=state.representation!=='slice';$('motifRow').hidden=state.representation!=='motif';$('occupancyRow').hidden=state.representation!=='motif';$('familyRow').hidden=state.representation!=='sheet';$('textureRow').hidden=state.representation!=='sheet';$('coverageRow').hidden=state.representation!=='sheet';$('sliceDepthRow').hidden=state.representation!=='slice';$('exteriorRow').hidden=state.representation!=='slice';$('animateRow').hidden=state.representation!=='motif';$('sliceFollowRow').hidden=state.representation!=='slice';
 syncStats();}
+function perspectiveView(){
+ // Put the P4 cell center at the current head position. Neither the tracked
+ // viewer nor the physical floor is transformed by this command.
+ const eye=trackHead?Array.from(trackHead.subarray(12,15)):[player.x,player.y+1.64,player.z];
+ Object.assign(state,{representation:'motif',motif:'magnet',quality:'custom',
+  spherical:true,period:.6,occupancy:.27,radius:8,fadeStart:6,autoFade:true,
+  animate:false,grid:false,fadeStyle:'contrast',fadeViewer:false,safety:true});
+ $('crystalSystem').value='all';rebuildPointGroups();
+ $('pointGroup').value='all';$('groupSearch').value='';
+ changeGroup(74);
+ state.origin=sub(eye,latticeVector([.5,.5,.5]));
+ state.fadeAnchor=eye;
+ resetSeed();
+ notify('P4 perspective · 8 periods · raise the crop radius for more layers');
+}
+function nextMotif(){
+ setVal('motif',MOTIFS[(MOTIFS.indexOf(state.motif)+1)%MOTIFS.length]);
+ notify('Motif · '+state.motif);
+}
 function setVal(k,v){if(k==='group'){changeGroup(+v);return;}
+ if(k==='radius'||k==='fadeStart'){
+  if(!Number.isFinite(+v))return;
+  v=clamp(Math.round(+v),k==='radius'?1:0,MAX_RADIUS);
+ }
+ if(k==='motif'&&!MOTIFS.includes(v))return;
  if(k==='period'){
   v=clamp(Number(v),.10,2.5);
   if(!Number.isFinite(v))return;
@@ -398,6 +668,8 @@ function setVal(k,v){if(k==='group'){changeGroup(+v);return;}
  if(k==='representation'&&v!=='motif')state.animate=false;
  if(k==='representation'){state.coverage=v==='slice'?state.densityCoverage:state.sheetOpacity;fixedSectionPose=null;}
  if(k==='quality'){state.quality=v;
+  if(v==='custom'){syncUI();return;}
+  state.autoFade=true;
   const safe=safeCrop();
   const rad=v==='safe'?safe:v==='balanced'?Math.min(7,safe+1):8;
   state.radius=rad;state.fadeStart=Math.max(0,rad-2);state.dirty=true;syncUI();return;}
@@ -409,37 +681,40 @@ if(k==='sliceFollow'&&v)fixedSectionPose=null;
  if(k==='fadeViewer'&&!v){const head=trackHead||mt(player.x,player.y+1.64,player.z);state.fadeAnchor=[head[12],head[13],head[14]];}
 if(k==='volume'){volumeDirty=true;notify('Solid texture · '+v);}
 // The baked volume is expressed in fractional coordinates and independent of cell period.
-if(k==='radius'){state.quality='custom';if(state.fadeStart>state.radius)state.fadeStart=state.radius;}
-if(k==='fadeStart')state.fadeStart=Math.min(v,state.radius);
+if(k==='radius'){
+ state.quality='custom';
+ state.fadeStart=state.autoFade?Math.max(0,v-2):Math.min(state.fadeStart,v);
+}
+if(k==='fadeStart'){state.autoFade=false;state.fadeStart=Math.min(v,state.radius);}
 if(k==='coverage'){if(state.representation==='sheet')state.sheetOpacity=v;else if(state.representation==='slice')state.densityCoverage=v;updateCoverageThreshold();}
-if(['period','radius','motif','grid','fadeViewer','representation','family','pattern','volume','coverage'].includes(k))state.dirty=true;
+if(['period','radius','spherical','motif','grid','fadeViewer','representation','family','pattern','volume','coverage'].includes(k))state.dirty=true;
 syncUI();}
 const quad=gl.createVertexArray();gl.bindVertexArray(quad);const vq=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,vq);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,1,1,-1,-1,1,1,-1,1]),gl.STATIC_DRAW);gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,2,gl.FLOAT,false,0,0);gl.bindVertexArray(null);
 const menuCanvas=document.createElement('canvas');menuCanvas.width=1200;menuCanvas.height=1520;const ctx=menuCanvas.getContext('2d');const menuTexture=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,menuTexture);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
-const MENU=['Crystal system','Point group','Group','Representation','3D motif / solid material','Pattern pack','Pattern variant','Performance preset','Cell size','Crop radius','Full opacity through','Motif size','Wall opacity','Fade mode','Viewer-centered fade','Lattice guides','Floor comfort surface','Safe starting size','Slice follows headset','Slice distance','Show solid exterior','Generator demonstration','Reference anchor','Close menu'];
+const MENU=['Crystal system','Point group','Group','Representation','3D motif / solid material','Pattern pack','Pattern variant','Performance preset','Cell size','Crop radius','Full opacity through','Motif size','Wall opacity','Fade mode','Viewer-centered fade','Lattice guides','Floor comfort surface','Safe starting size','Slice follows headset','Slice distance','Show solid exterior','Generator demonstration','Reference anchor','Spherical motif crop','P4 perspective','Close menu'];
 const ANCHORS=[['volume center',[.5,.5,.5]],['face center',[.5,.5,0]],['cell corner',[0,0,0]],['edge midpoint',[.5,0,0]]];
 function menuValue(k){if(k===0)return GROUPS[state.group].system;if(k===1)return GROUPS[state.group].pointGroup;k-=2;if(k>=16)k++;switch(k){case 0:return '#'+GROUPS[state.group].id+' '+GROUPS[state.group].short;case 1:return state.representation;case 2:return state.representation==='slice'?state.volume:state.motif;
 case 3:return state.family;case 4:return String(state.pattern+1);case 5:return state.quality;case 6:return Math.round(state.period*100)+' cm';
-case 7:return state.radius+' cells';case 8:return state.fadeStart+' cells';case 9:return Math.round(state.occupancy*100)+'% of cell';
+case 7:return state.radius+' periods'+(heavyCrop()?' · high load':'');case 8:return state.fadeStart+' periods';case 9:return Math.round(state.occupancy*100)+'% of cell';
 case 10:return state.representation==='sheet'?Math.round(state.coverage*100)+'%':'n/a';case 11:return state.fadeStyle;case 12:return state.fadeViewer?'ON':'OFF';
 case 13:return state.grid?'ON':'OFF';case 14:return state.ground?'ON':'OFF';case 15:return state.safety?'ON':'OFF';
 case 16:return 'Relative';case 17:return state.sliceFollow?'ON':'OFF';case 18:return state.sectionY.toFixed(2)+' m';
 case 19:return state.exterior?'ON':'OFF';case 20:return state.animate&&state.representation==='motif'?'ON':'OFF';
-case 21:return ANCHORS[state.anchor][0];default:return '';}}
+case 21:return ANCHORS[state.anchor][0];case 22:return state.representation==='motif'?(state.spherical?'ON':'OFF'):'n/a';case 23:return 'Center on magnets';default:return '';}}
 function drawMenu(){ctx.clearRect(0,0,1200,1520);ctx.fillStyle='rgba(7,21,33,.96)';ctx.fillRect(0,0,1200,1520);ctx.strokeStyle='#528d9f';ctx.lineWidth=6;ctx.strokeRect(8,8,1184,1504);ctx.fillStyle='#85ebdf';ctx.font='bold 63px system-ui';ctx.fillText('SPACEGROUP ATLAS',58,110);ctx.fillStyle='#d4e5f4';ctx.font='35px system-ui';ctx.fillText('Room-scale symmetry lab  ·  0.9',60,166);
-MENU.forEach((title,i)=>{const y=216+i*49;ctx.fillStyle=i===state.menuRow?'rgba(55,154,165,.40)':'rgba(0,0,0,0)';ctx.fillRect(35,y-39,1130,48);ctx.fillStyle='#d7e8f8';ctx.font=i===state.menuRow?'bold 28px system-ui':'27px system-ui';ctx.fillText(title,63,y);ctx.fillStyle='#88ecdb';ctx.textAlign='right';ctx.fillText(menuValue(i),1123,y);ctx.textAlign='left';});ctx.font='30px system-ui';ctx.fillStyle='#aacbd4';ctx.fillText('Right stick: navigate / adjust    A: select    B: close',57,1480);
+MENU.forEach((title,i)=>{const y=216+i*47;ctx.fillStyle=i===state.menuRow?'rgba(55,154,165,.40)':'rgba(0,0,0,0)';ctx.fillRect(35,y-39,1130,48);ctx.fillStyle='#d7e8f8';ctx.font=i===state.menuRow?'bold 28px system-ui':'27px system-ui';ctx.fillText(title,63,y);ctx.fillStyle='#88ecdb';ctx.textAlign='right';ctx.fillText(menuValue(i),1123,y);ctx.textAlign='left';});ctx.font='30px system-ui';ctx.fillStyle='#aacbd4';ctx.fillText('Right stick: navigate / adjust    A: select    B: close',57,1480);
 gl.bindTexture(gl.TEXTURE_2D,menuTexture);gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,false);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,menuCanvas);}
 function anchorFocus(){const [label,p]=ANCHORS[state.anchor];let target=[0,1.5,-1.45];if(trackHead){const dir=norm([-trackHead[8],0,-trackHead[10]]);target=[trackHead[12]+dir[0]*1.15,trackHead[13]-.15,trackHead[14]+dir[2]*1.15];}const desired=cellPosition(p);const d=sub(target,desired);state.origin=add(state.origin,d);state.seed=mm(mt(...d),state.seed);state.dirty=true;notify('Focus · '+label);}
 function menuChange(direction=1){if(state.menuRow===0){systemStep(direction);drawMenu();return;}if(state.menuRow===1){pointGroupStep(direction);drawMenu();return;}const k=state.menuRow-2+(state.menuRow>17?1:0);const cycle=(name,list)=>setVal(name,list[(list.indexOf(state[name])+direction+list.length)%list.length]);
  switch(k){
  case 0:cycleWithinPointGroup(direction);break;
  case 1:cycle('representation',['motif','sheet','slice']);break;
- case 2:if(state.representation==='slice')cycle('volume',['oak','walnut','strata']);else cycle('motif',['archer','target','tree']);break;
+ case 2:if(state.representation==='slice')cycle('volume',['oak','walnut','strata']);else cycle('motif',MOTIFS);break;
  case 3:cycle('family',['opaque','line']);break;
  case 4:setVal('pattern',(state.pattern+direction+5)%5);break;
  case 5:cycle('quality',['safe','balanced','extended','custom']);break;
  case 6:setVal('period',clamp(Math.round((state.period+direction*.05)*20)/20,.1,2.5));break;
- case 7:setVal('radius',clamp(state.radius+direction,1,8));break;
+ case 7:setVal('radius',state.radius+direction);break;
  case 8:setVal('fadeStart',clamp(state.fadeStart+direction,0,state.radius));break;
  case 9:setVal('occupancy',clamp((Math.round(state.occupancy*100)+direction*2)/100,.03,.75));break;
  case 10:if(state.representation==='sheet')setVal('coverage',clamp(state.coverage+direction*.1,.1,1));break;
@@ -454,14 +729,19 @@ function menuChange(direction=1){if(state.menuRow===0){systemStep(direction);dra
  case 19:setVal('exterior',!state.exterior);break;
  case 20:if(state.representation==='motif')setVal('animate',!state.animate);else notify('Generator animation is only in motif mode');break;
  case 21:state.anchor=(state.anchor+direction+4)%4;anchorFocus();break;
- case 22:state.menu=false;break;
+ case 22:if(state.representation==='motif')setVal('spherical',!state.spherical);break;
+ case 23:perspectiveView();state.menu=false;break;
+ case 24:state.menu=false;break;
  }drawMenu();}
 function drawQuad(shader,vao,vp,model,tex){gl.useProgram(shader);gl.uniformMatrix4fv(uiU.vp,false,vp);gl.uniformMatrix4fv(uiU.model,false,model);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,tex);gl.uniform1i(uiU.tex,0);gl.bindVertexArray(vao);gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);gl.disable(gl.CULL_FACE);gl.disable(gl.DEPTH_TEST);gl.depthMask(false);gl.drawArrays(gl.TRIANGLES,0,6);gl.depthMask(true);gl.enable(gl.DEPTH_TEST);gl.disable(gl.BLEND);}
 function gpuInverseBasis(loc){const b=GROUPS[state.group].basisInv;
  gl.uniformMatrix3fv(loc,false,new Float32Array([b[0],b[3],b[6],b[1],b[4],b[7],b[2],b[5],b[8]]));}
 function setupMaterial(vp,head,mode){gl.useProgram(meshShader);
  gl.uniformMatrix4fv(mU.vp,false,vp);gl.uniform3f(mU.light,-.47,.81,.33);
- const c=worldFrac(state.fadeViewer?head:(state.fadeAnchor||state.origin));
+ const fadePoint=state.fadeViewer?(trackHead?trackHead.subarray(12,15):head):(state.fadeAnchor||state.origin);
+ gl.uniform3fv(mU.fadePoint,fadePoint);
+ gl.uniform1i(mU.radial,state.spherical&&state.representation==='motif'?1:0);
+ const c=worldFrac(fadePoint);
  gpuInverseBasis(mU.basisInv);gl.uniform3fv(mU.viewer,c);gl.uniform3fv(mU.origin,state.origin);gl.uniform1f(mU.period,state.period);
  gl.uniform1f(mU.s0,state.fadeStart);gl.uniform1f(mU.s1,state.radius);
  gl.uniform1i(mU.mode,mode===undefined?(state.fadeStyle==='dither'?0:state.fadeStyle==='alpha'?1:state.fadeStyle==='cut'?2:state.fadeStyle==='contrast'?3:4):mode);
@@ -471,6 +751,7 @@ function setupMaterial(vp,head,mode){gl.useProgram(meshShader);
  gl.disable(gl.CULL_FACE);gl.enable(gl.DEPTH_TEST);
 }
 function drawOne(obj,seed,tex,textured,fill,motif){if(!obj?.instances)return;
+ gl.uniform1i(mU.order,obj.orbit?GROUPS[state.group].order:0);
  gl.uniformMatrix4fv(mU.seed,false,seed);gl.uniform1i(mU.txt,textured?1:0);
  gl.uniform1i(mU.fill,fill===2?2:(fill?1:0));gl.uniform1i(mU.motif,motif?1:0);
  gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,tex||texture.forest);
@@ -489,7 +770,7 @@ function drawMeshes(vp,head){if(state.representation==='sheet'&&sheetRecordsSort
  drawOne(rods,mid(),null,false,false,false);
  if(state.representation==='motif'){
   if(state.fadeStyle==='alpha'){gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);gl.depthMask(false);}
-  drawOne(motifs[state.motif],state.seed,texture.forest,true,false,true);
+  drawOne(motifs[state.motif],state.seed,motifs[state.motif]?.texture,true,false,true);
   if(state.fadeStyle==='alpha'){gl.depthMask(true);gl.disable(gl.BLEND);}
  }else if(state.representation==='sheet'){
   // Draw the Voronoi/Dirichlet fundamental-domain face network in every cell,
@@ -507,7 +788,7 @@ function drawMeshes(vp,head){if(state.representation==='sheet'&&sheetRecordsSort
 function drawGeneratorDemonstration(vp,head){
  if(!state.demoTransforms||!demoMeshes[state.motif])return;
  setupMaterial(vp,head,4);gl.enable(gl.POLYGON_OFFSET_FILL);gl.polygonOffset(-2,-2);
- drawOne(demoMeshes[state.motif],mid(),texture.forest,true,false,false);
+ drawOne(demoMeshes[state.motif],mid(),motifs[state.motif].texture,true,false,false);
  gl.disable(gl.POLYGON_OFFSET_FILL);
 }
 function drawSection(vp){if(state.representation!=='slice'||!volumeTexture)return;
@@ -551,24 +832,26 @@ function drawGround(vp,head){if(!state.ground)return;
  gl.bindVertexArray(quad);gl.disable(gl.BLEND);gl.disable(gl.CULL_FACE);
  gl.enable(gl.DEPTH_TEST);gl.depthMask(true);gl.drawArrays(gl.TRIANGLES,0,6);
 }
-function render(vp,eye){drawGround(vp,eye);drawMeshes(vp,eye);drawSection(vp);
+function render(vp,eye,prepared=false){if(!prepared)prepareOrbit([vp]);drawGround(vp,eye);drawMeshes(vp,eye);drawSection(vp);
  if(state.menu)drawQuad(uiShader,quad,vp,menuPose,menuTexture);gl.bindVertexArray(null);}
 function rig(){return mm(mt(player.x,player.y,player.z),ry(player.yaw));}
 function headFromTracking(tracking){return mm(rig(),tracking);}
-function yawFromHead(m){return Math.atan2(-m[8],-m[10]);}
+// ry(yaw) stores sin/cos in the +Z column. Forward is the negative
+// of that column, already accounted for by openMenu and moveByInput.
+function yawFromHead(m){return Math.atan2(m[8],m[10]);}
 function frameBody(m){return mm(mt(m[12],m[13],m[14]),ry(yawFromHead(m)));}
-function openMenu(head){state.menu=!state.menu;if(state.menu){const facing=yawFromHead(head),forward=[-Math.sin(facing),0,-Math.cos(facing)],center=[head[12]+forward[0]*1.32,head[13]-.06,head[14]+forward[2]*1.32];menuPose=mm(mt(...center),mm(ry(facing),ms(.90,1.13,1)));drawMenu();}notify(state.menu?'Menu · right stick and A':'Menu closed');}
+function openMenu(head){state.menu=!state.menu;if(state.menu){const facing=yawFromHead(head),forward=[-Math.sin(facing),0,-Math.cos(facing)],center=[head[12]+forward[0]*1.32,head[13]-.06,head[14]+forward[2]*1.32];menuPose=mm(mt(...center),mm(ry(facing),session?ms(.82,1.04,1):ms(.55,.70,1)));drawMenu();}notify(state.menu?'Menu · right stick and A':'Menu closed');}
 function moveByInput(dt,f,r,up=0){const m=trackHead||mm(mt(player.x,1.6,player.z),ry(player.yaw)),yaw=yawFromHead(m),s=player.speed*dt;if(f||r){const d=Math.hypot(f,r)||1;f/=Math.max(1,d);r/=Math.max(1,d);player.x+=(-Math.sin(yaw)*f+Math.cos(yaw)*r)*s;player.z+=(-Math.cos(yaw)*f-Math.sin(yaw)*r)*s;}player.y+=up*s;}
 function turnAroundHead(delta,tracking){const before=headFromTracking(tracking),x=before[12],z=before[14];player.yaw+=delta;const after=headFromTracking(tracking);player.x+=x-after[12];player.z+=z-after[14];}
-function pick(rayOrigin,rayDirection){if(state.representation!=='motif')return null;const r=state.occupancy*.85;let best=null,tbest=Infinity;const user=state.fadeViewer?trackHead?.slice(12,15):null;
-for(const o of state.instances){const center=point(mm(o.m,state.seed),[0,0,0]);const v=sub(center,rayOrigin),t=v.reduce((s,x,i)=>s+x*rayDirection[i],0);if(t<-.2||t>6)continue;const distance2=len(sub(v,scale(rayDirection,t)));if(distance2>Math.max(.045,r))continue;if(t<tbest){tbest=t;best=o;}}
+function pick(rayOrigin,rayDirection){if(state.representation!=='motif')return null;const r=state.occupancy*.85;let best=null,tbest=Infinity;
+for(const o of nearbyInstances(rayOrigin,6.2)){const center=o.center;const v=sub(center,rayOrigin),t=v.reduce((s,x,i)=>s+x*rayDirection[i],0);if(t<-.2||t>6)continue;const distance2=len(sub(v,scale(rayDirection,t)));if(distance2>Math.max(.045,r))continue;if(t<tbest){tbest=t;best=o;}}
 return best;}
-function toggleGrab(rayOrigin,rayDirection,head){if(grab){grab=null;state.animBase=new Float32Array(state.seed);state.animPhase=0;notify('Motif released · exact orbit retained');return;}let picked=pick(rayOrigin,rayDirection);
+function toggleGrab(rayOrigin,rayDirection,head){if(grab){grab=null;state.dirty=true;state.animBase=new Float32Array(state.seed);state.animPhase=0;notify('Motif released · exact orbit retained');return;}let picked=pick(rayOrigin,rayDirection);
 if(!picked){ // Accessibility fallback: pick nearest copy within 0.65 m of body.
-  let dmin=.65;for(const o of state.instances){const c=point(mm(o.m,state.seed),[0,0,0]),d=len(sub(c,[head[12],head[13],head[14]]));if(d<dmin){dmin=d;picked=o;}}
+  let dmin=.65;for(const o of nearbyInstances(head.slice(12,15),.65)){const c=o.center,d=len(sub(c,[head[12],head[13],head[14]]));if(d<dmin){dmin=d;picked=o;}}
 }
 if(!picked){notify('Aim at a motif, then press left trigger');return;}
-grab={op:picked.m,body:frameBody(head),seed:new Float32Array(state.seed)};state.canonKey=canonicalKey();
+state.dirty=true;grab={op:picked.m,body:frameBody(head),seed:new Float32Array(state.seed)};state.canonKey=canonicalKey();
 notify('Carrying · cross a mirror or cell boundary');}
 function canonicalKey(){const g=GROUPS[state.group],p=worldFrac([state.seed[12],state.seed[13],state.seed[14]]);let best=null,index=0;
 for(let i=0;i<g.ops.length;i++){const op=g.ops[i],v=rV(op.r,p).map((x,k)=>mod(x+op.t[k]));const key=v.map(x=>Math.round(x*100000)/100000).join(':');if(best===null||key<best){best=key;index=i;}}
@@ -596,12 +879,27 @@ function rotateGenerator(dt){
  state.demoTransforms=records;upload(demoMeshes[state.motif],records);
 }
 function scaleCanvas(){const w=Math.max(2,Math.round(innerWidth*Math.min(devicePixelRatio||1,1.5))),h=Math.max(2,Math.round(innerHeight*Math.min(devicePixelRatio||1,1.5)));if(cv.width!==w||cv.height!==h){cv.width=w;cv.height=h;}}
-function tickCommon(time,dt,head){trackHead=head;updateGrab(head);if(state.fadeViewer){const next=worldFrac(head.slice(12,15)).map(Math.floor);if(next.some((v,i)=>v!==state.followCenter[i]))state.dirty=true;}if(state.dirty)regen();if(toastTime&&time>toastTime){$('toast').classList.remove('show');toastTime=0;}}
+function tickCommon(time,dt,head){
+ trackHead=head;updateGrab(head);
+ if(grab&&orbit&&!state.dirty)updateOperations();
+ if(state.fadeViewer&&!state.dirty){
+  const next=worldFrac(head.subarray(12,15)).map(Math.floor);
+  if(next.some((v,i)=>v!==state.followCenter[i])){
+   if(orbit&&!state.grid){
+    state.followCenter=next;
+    orbit.shift=sub(next,orbit.startCell);
+    orbit.translation=latticeVector(orbit.shift);
+   }else state.dirty=true;
+  }
+ }
+ if(state.dirty)regen();
+ if(toastTime&&time>toastTime){$('toast').classList.remove('show');toastTime=0;}
+}
 function desktop(time){if(session)return;const dt=clamp((time-lastFrame)/1000||0,0,.05);lastFrame=time;let f=+keys.has('KeyW')-+keys.has('KeyS'),r=+keys.has('KeyD')-+keys.has('KeyA');if(keys.has('KeyQ'))player.yaw+=dt*1.2;if(keys.has('KeyE'))player.yaw-=dt*1.2;moveByInput(dt,f,r,+keys.has('KeyR')-+keys.has('KeyF'));const head=mm(mt(player.x,player.y+1.64,player.z),mm(ry(player.yaw),rx(player.pitch)));tickCommon(time,dt,head);rotateGenerator(dt);scaleCanvas();gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.viewport(0,0,cv.width,cv.height);gl.clearColor(.018,.039,.066,1);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);const vp=mm(persp(1.07,cv.width/cv.height,.035,120),invert(head));render(vp,[head[12],head[13],head[14]]);requestAnimationFrame(desktop);}
 function once(k,press){const old=pressed.get(k)||false;pressed.set(k,press);return press&&!old;}
 function dead(v){return Math.abs(v)<.18?0:v;}
 function controllerInput(frame,pose,dt,head){for(const src of session.inputSources){if(!src.gamepad)continue;const pad=src.gamepad,side=src.handedness,axes=pad.axes;let ax=dead(axes.length>=4?axes[axes.length-2]:axes[0]||0),ay=dead(axes.length>=4?axes[axes.length-1]:axes[1]||0);
-if(side==='left')moveByInput(dt,-ay,-ax,0);
+if(side==='left')moveByInput(dt,-ay,ax,0);
 if(side==='right'){
  if(state.menu){if(once('menu-v',Math.abs(ay)>.65))state.menuRow=(state.menuRow+(ay>0?1:-1)+MENU.length)%MENU.length;
  if(once('menu-h',Math.abs(ax)>.65))menuChange(ax>0?1:-1);
@@ -612,13 +910,21 @@ if(side==='left'&&once('grab',!!pad.buttons[0]?.pressed)){
  if(ray){const m=headFromTracking(ray.transform.matrix);position=[m[12],m[13],m[14]];direction=norm([-m[8],-m[9],-m[10]]);}toggleGrab(position,direction,head);}
 if(side==='right'&&once('B',!!pad.buttons[5]?.pressed))openMenu(head);
 if(side==='right'&&once('A',!!pad.buttons[4]?.pressed)){if(state.menu)menuChange(1);else changeGroup(state.group+1);}
-if(side==='left'&&once('X',!!pad.buttons[4]?.pressed)){if(state.menu)menuChange(-1);else{const a=['archer','target','tree'];setVal('motif',a[(a.indexOf(state.motif)+1)%a.length]);notify('Motif · '+state.motif);}}
+if(side==='left'&&once('X',!!pad.buttons[4]?.pressed)){if(state.menu)menuChange(-1);else nextMotif();}
 if(side==='left'&&once('Y',!!pad.buttons[5]?.pressed)){if(state.menu)state.menu=false;else changeGroup(state.group-1);}
 if(side==='right'&&once('rightTrigger',!!pad.buttons[0]?.pressed)&&state.menu)menuChange(1);
 }}
 function xrFrame(time,frame){if(!session)return;session.requestAnimationFrame(xrFrame);const pose=frame.getViewerPose(ref);if(!pose)return;const dt=clamp((time-lastFrame)/1000||0,0,.05);lastFrame=time;const tracked=pose.transform.matrix;let head=headFromTracking(tracked);trackHead=head;controllerInput(frame,pose,dt,head);head=headFromTracking(tracked);tickCommon(time,dt,head);rotateGenerator(dt);
 gl.bindFramebuffer(gl.FRAMEBUFFER,session.renderState.baseLayer.framebuffer);gl.clearColor(.018,.039,.066,1);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
-const R=rig();for(const view of pose.views){const port=session.renderState.baseLayer.getViewport(view);gl.viewport(port.x,port.y,port.width,port.height);const eye=mm(R,view.transform.matrix),vp=mm(view.projectionMatrix,invert(eye));render(vp,[eye[12],eye[13],eye[14]]);}}
+const R=rig(),views=Array.from(pose.views,view=>{
+ const eye=mm(R,view.transform.matrix);
+ return {port:session.renderState.baseLayer.getViewport(view),eye,vp:mm(view.projectionMatrix,invert(eye))};
+});
+prepareOrbit(views.map(v=>v.vp));
+for(const {port,eye,vp} of views){
+ gl.viewport(port.x,port.y,port.width,port.height);
+ render(vp,[eye[12],eye[13],eye[14]],true);
+}}
 async function enter(){if(session){await session.end();return;}if(!navigator.xr){notify('Quest Browser over HTTPS is required for WebXR');return;}try{await gl.makeXRCompatible();session=await navigator.xr.requestSession('immersive-vr',{optionalFeatures:['local-floor','bounded-floor']});session.addEventListener('end',()=>{session=null;ref=null;pressed.clear();state.menu=false;$('panel').style.display='';$('enter').textContent='ENTER IMMERSIVE VR';lastFrame=0;requestAnimationFrame(desktop);});session.updateRenderState({baseLayer:new XRWebGLLayer(session,gl,{alpha:false,depth:true,antialias:true,framebufferScaleFactor:0.9})});try{ref=await session.requestReferenceSpace('bounded-floor');}catch(_){try{ref=await session.requestReferenceSpace('local-floor');}catch(__){ref=await session.requestReferenceSpace('local');}}configureFloor();pressed.clear();$('panel').style.display='none';$('enter').textContent='EXIT VR';lastFrame=0;session.requestAnimationFrame(xrFrame);}catch(e){session=null;error(e);}}
 function rebuildGroupList(){
  const term=($('groupSearch')?.value||'').trim().toLowerCase();
@@ -680,8 +986,9 @@ function wire(){
  rebuildPointGroups();rebuildGroupList();
  
 for(const [name,fn] of Object.entries({group:v=>setVal('group',+v),representation:v=>setVal('representation',v),motif:v=>setVal('motif',v),volume:v=>setVal('volume',v),family:v=>setVal('family',v),pattern:v=>setVal('pattern',+v),coverage:v=>setVal('coverage',+v/100),period:v=>setVal('period',+v),radius:v=>setVal('radius',+v),fadeStart:v=>setVal('fadeStart',+v),occupancy:v=>setVal('occupancy',+v/100),sectionY:v=>setVal('sectionY',+v),fadeStyle:v=>setVal('fadeStyle',v),quality:v=>setVal('quality',v)}))$(name).addEventListener('input',e=>fn(e.target.value));
-for(const k of ['safety','fadeViewer','grid','ground','animate','sliceFollow','exterior'])$(k).addEventListener('change',e=>setVal(k,e.target.checked));$('reset').onclick=resetAll;$('enter').onclick=enter;
-window.addEventListener('keydown',e=>{if(e.target instanceof HTMLInputElement||e.target instanceof HTMLSelectElement)return;keys.add(e.code);if(e.repeat)return;if(e.code==='BracketRight')changeGroup(state.group+1);if(e.code==='BracketLeft')changeGroup(state.group-1);if(e.code==='KeyM'){const a=['archer','target','tree'];setVal('motif',a[(a.indexOf(state.motif)+1)%a.length]);}if(e.code==='KeyH'){const head=mm(mt(player.x,player.y+1.64,player.z),ry(player.yaw));openMenu(head);}if(e.code==='KeyC'||e.code==='KeyV'){const h=mm(mt(player.x,player.y+1.64,player.z),ry(player.yaw));toggleGrab([h[12],h[13],h[14]],norm([-h[8],0,-h[10]]),h);}});
+$('perspective').onclick=perspectiveView;
+for(const k of ['spherical','safety','fadeViewer','grid','ground','animate','sliceFollow','exterior'])$(k).addEventListener('change',e=>setVal(k,e.target.checked));$('reset').onclick=resetAll;$('enter').onclick=enter;
+window.addEventListener('keydown',e=>{if(e.target instanceof HTMLInputElement||e.target instanceof HTMLSelectElement)return;keys.add(e.code);if(e.repeat)return;if(e.code==='BracketRight')changeGroup(state.group+1);if(e.code==='BracketLeft')changeGroup(state.group-1);if(e.code==='KeyM')nextMotif();if(e.code==='KeyH'){const head=mm(mt(player.x,player.y+1.64,player.z),ry(player.yaw));openMenu(head);}if(e.code==='KeyC'||e.code==='KeyV'){const h=mm(mt(player.x,player.y+1.64,player.z),ry(player.yaw));toggleGrab([h[12],h[13],h[14]],norm([-h[8],0,-h[10]]),h);}});
 window.addEventListener('keyup',e=>keys.delete(e.code));cv.addEventListener('pointerdown',e=>{drag=true;dragLast=[e.clientX,e.clientY];cv.setPointerCapture(e.pointerId);});cv.addEventListener('pointermove',e=>{if(!drag)return;player.yaw-=(e.clientX-dragLast[0])*.005;player.pitch=clamp(player.pitch-(e.clientY-dragLast[1])*.005,-1.25,1.25);dragLast=[e.clientX,e.clientY];});cv.addEventListener('pointerup',()=>drag=false);}
 try{syncUI();loadAssets().catch(error);requestAnimationFrame(desktop);}catch(e){error(e);}
 window.SPACEGROUP_DEBUG={GROUPS,state,closure,compose,key,cellOp,point,mm,resetAll,regen,changeGroup,canonicalKey,defaultSize,detR,get floorSource(){return floorSource},get volumeTexture(){return volumeTexture},getGLError(){return gl.getError()},get materialNames(){return Object.keys(solidVolumes)},get canonicalCache(){return canonicalCache},get faceStats(){return window.SPACEGROUP_FUNDAMENTAL_FACES.map(x=>({facets:x.facets,triangles:x.i.length/3}))},get sheetCount(){return sheetMeshes[state.group]?.instances||0},get sheetTexture(){return texture[state.family+state.pattern]||null},setVal,render};
