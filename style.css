@@ -5,7 +5,13 @@ input[type=search]{width:100%;font:inherit;padding:9px 10px;background:#172a3d;c
 #sphereRow:not([hidden]){display:flex;align-items:center;gap:6px;margin-bottom:13px}
 #radiusHint{color:#ffc68d;display:block;font-size:11px}
 .group-details{background:#112438;border:1px solid #304c63;border-radius:8px;color:#badbe9;padding:9px 10px;font-size:12px;line-height:1.5}
-#crystalDetails,#volumeHint{margin-top:8px}
+.asset-pickers{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.asset-pickers label{color:#95e8dc;font-weight:650;font-size:13px}
+.asset-pickers select{appearance:auto;cursor:pointer;border-color:#527e8b;padding:10px 5px;font-size:13px}
+.asset-pickers select:hover,.asset-pickers select:focus{border-color:#85e5d7}
+.asset-pickers select.active{color:#a2f9e7;background:#15383e;border-color:#60c6b4}
+#crystalDetails,#volumeHint{margin:-4px 0 14px}
+@media(max-width:340px){.asset-pickers{grid-template-columns:1fr;gap:0}}
 #crystalTitle{color:#e6f4ff;letter-spacing:.02em}
 #atomKey{display:flex;flex-wrap:wrap;gap:6px 17px;margin:6px 0;color:#e6f4ff}
 #atomKey span{display:flex;align-items:center;gap:5px}

@@ -123,15 +123,31 @@ with sync_playwright() as pw:
    d.changeGroup(229);d.regen();
    if(s.native||s.motif!==id||!s.sceneCount)return false;
   }
-  s.menuRow=5;d.menuChange(1);
+  s.menuRow=7;d.menuChange(1);
   if(!s.native)return false;
   d.setVal('representation','slice');
-  s.menuRow=4;
+  s.menuRow=6;
   const visited=new Set();
   for(let i=0;i<d.materialNames.length;i++){
    d.menuChange(1);d.regen();visited.add(s.volume);
   }
   return !s.native&&visited.size===9&&d.canonicalCache.size===1;
+ }''')
+ for name in ['amethyst','topaz','rutile','graphite','pyrite','fluorite','halite']:
+  p.locator('#crystalPicker').select_option(name)
+  assert p.evaluate('[SPACEGROUP_DEBUG.state.representation,SPACEGROUP_DEBUG.state.motif]')==['motif',name]
+  assert p.locator('#nativeLattice').is_visible()
+ for name in ['lamina','waves','beacons','helix','chevrons','rails']:
+  p.locator('#volumePicker').select_option(name)
+  assert p.evaluate('[SPACEGROUP_DEBUG.state.representation,SPACEGROUP_DEBUG.state.volume]')==['slice',name]
+  assert p.locator('#volumeHint').is_visible()
+  assert p.locator('#crystalPicker').input_value()==''
+ assert p.evaluate('''() => {
+  const d=SPACEGROUP_DEBUG,s=d.state;
+  s.menuRow=0;d.menuChange(1);
+  if(s.motif!=='amethyst'||s.representation!=='motif')return false;
+  s.menuRow=1;d.menuChange(1);d.menuChange(1);
+  return s.representation==='slice'&&s.volume==='waves';
  }''')
  print('errors',errors[:4],flush=True)
  assert not errors

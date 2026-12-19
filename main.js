@@ -1,4 +1,4 @@
-/* Spacegroup Atlas 0.9.2 — self-contained WebGL2 + WebXR, no CDN.
+/* Spacegroup Atlas 0.9.3 — self-contained WebGL2 + WebXR, no CDN.
    CC0 geometry: Kenney Mini Forest and Pattern Packs. Source MIT.
    Group actions remain exact; the finite/faded viewing window is not a space-group invariant. */
 (()=>{'use strict';
@@ -57,6 +57,17 @@ const sub=(a,b)=>a.map((x,i)=>x-b[i]),add=(a,b)=>a.map((x,i)=>x+b[i]),scale=(a,s
 function rod(a,b,w){const delta=sub(b,a),l=len(delta),y=norm(delta),axis=Math.abs(y[1])>.92?[1,0,0]:[0,1,0],x=norm([axis[1]*y[2]-axis[2]*y[1],axis[2]*y[0]-axis[0]*y[2],axis[0]*y[1]-axis[1]*y[0]]),z=[x[1]*y[2]-x[2]*y[1],x[2]*y[0]-x[0]*y[2],x[0]*y[1]-x[1]*y[0]],p=scale(add(a,b),.5);
  return new Float32Array([x[0]*w,x[1]*w,x[2]*w,0,y[0]*l,y[1]*l,y[2]*l,0,z[0]*w,z[1]*w,z[2]*w,0,...p,1]);}
 const crystals=window.ATLAS_CRYSTALS.catalog,{patterns,mapOrbits}=window.ATLAS_VOLUMES;
+// Both menus use the same catalogs and selection path, regardless of the
+// representation that was showing when the user opened the menu.
+const PICKERS=[
+ {id:'crystalPicker',title:'Crystals',mode:'motif',field:'motif',items:crystals},
+ {id:'volumePicker',title:'Volume patterns',mode:'slice',field:'volume',items:patterns}
+];
+for(const p of PICKERS){
+ p.keys=Object.keys(p.items);
+ for(const key of p.keys)$(p.id).appendChild(new Option(p.items[key].label,key));
+ $(p.id).addEventListener('change',e=>chooseAsset(p,e.target.value));
+}
 const STOCK_VOLUMES=Array.from($('volume').options,o=>o.value);
 for(const [id,d] of Object.entries(crystals))
  $('crystalOptions').appendChild(new Option(d.label+' · '+d.formula,id));
@@ -724,8 +735,27 @@ function syncStats(){
 function heavyCrop(){
  return state.radius>8 || (state.representation==='motif'&&state.radius>safeCrop()&&GROUPS[state.group].order>=24);
 }
+function activeAsset(p){
+ return state.representation===p.mode&&p.keys.includes(state[p.field])?state[p.field]:'';
+}
+function chooseAsset(p,id){
+ if(!p.keys.includes(id))return;
+ if(state.representation!==p.mode)setVal('representation',p.mode);
+ if(state[p.field]!==id)setVal(p.field,id);
+}
+function cycleAsset(p,direction){
+ const i=p.keys.indexOf(activeAsset(p));
+ const next=i<0?(direction>0?0:p.keys.length-1):(i+direction+p.keys.length)%p.keys.length;
+ chooseAsset(p,p.keys[next]);
+}
 function syncAssetDetails(){
- const d=crystals[state.motif],solid=patterns[state.volume];
+ for(const p of PICKERS){
+  const select=$(p.id);
+  select.value=activeAsset(p);
+  select.classList.toggle('active',!!select.value);
+ }
+ const d=state.representation==='motif'?crystals[state.motif]:null;
+ const solid=state.representation==='slice'?patterns[state.volume]:null;
  $('volumeHint').hidden=!solid;
  $('volumeHint').textContent=solid?.hint||'';
  $('crystalDetails').hidden=!d;
@@ -827,54 +857,104 @@ if(['period','radius','spherical','motif','grid','fadeViewer','representation','
 syncUI();}
 const quad=gl.createVertexArray();gl.bindVertexArray(quad);const vq=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,vq);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,1,1,-1,-1,1,1,-1,1]),gl.STATIC_DRAW);gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,2,gl.FLOAT,false,0,0);gl.bindVertexArray(null);
 const menuCanvas=document.createElement('canvas');menuCanvas.width=1200;menuCanvas.height=1520;const ctx=menuCanvas.getContext('2d');const menuTexture=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,menuTexture);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
-const MENU=['Crystal system','Point group','Group','Representation','3D motif / solid material','Pattern pack','Pattern variant','Performance preset','Cell size','Crop radius','Full opacity through','Motif size','Wall opacity','Fade mode','Viewer-centered fade','Lattice guides','Floor comfort surface','Safe starting size','Slice follows headset','Slice distance','Show solid exterior','Generator demonstration','Reference anchor','Spherical motif crop','P4 perspective','Close menu'];
+const MENU=[
+ ...PICKERS.map(p=>[p.id,p.title]),
+ ['system','Crystal system'],['point','Point group'],['group','Group'],
+ ['representation','Representation'],['model','3D motif / solid material'],
+ ['family','Pattern pack'],['pattern','Pattern variant'],['quality','Performance preset'],
+ ['period','Cell size'],['radius','Crop radius'],['fadeStart','Full opacity through'],
+ ['occupancy','Motif size'],['coverage','Wall opacity'],['fadeStyle','Fade mode'],
+ ['fadeViewer','Viewer-centered fade'],['grid','Lattice guides'],['ground','Floor comfort surface'],
+ ['safety','Safe starting size'],['sliceFollow','Slice follows headset'],['sectionY','Slice distance'],
+ ['exterior','Show solid exterior'],['animate','Generator demonstration'],['anchor','Reference anchor'],
+ ['spherical','Spherical motif crop'],['perspective','P4 perspective'],['close','Close menu']
+];
 const ANCHORS=[['volume center',[.5,.5,.5]],['face center',[.5,.5,0]],['cell corner',[0,0,0]],['edge midpoint',[.5,0,0]]];
 function menuCrystal(){return state.representation==='motif'&&crystals[state.motif];}
-function menuValue(k){if(k===0)return GROUPS[state.group].system;if(k===1)return GROUPS[state.group].pointGroup;k-=2;if(k>=16)k++;
- if(state.native&&[9,15,20].includes(k))return 'n/a';
- switch(k){case 0:return '#'+GROUPS[state.group].id+' '+GROUPS[state.group].short;case 1:return state.representation;
- case 2:return state.representation==='slice'?(patterns[state.volume]?.label||state.volume):(crystals[state.motif]?.label||state.motif);
-case 3:return menuCrystal()?(state.native?'ON':'OFF')+' · #'+menuCrystal().group:state.family;
-case 4:return String(state.pattern+1);case 5:return state.quality;case 6:return Math.round(state.period*100)+' cm';
-case 7:return state.radius+' periods'+(cropRadius()<state.radius?' · limited to '+cropRadius():heavyCrop()?' · high load':'');case 8:return state.fadeStart+' periods';case 9:return Math.round(state.occupancy*100)+'% of cell';
-case 10:return state.representation==='sheet'?Math.round(state.coverage*100)+'%':'n/a';case 11:return state.fadeStyle;case 12:return state.fadeViewer?'ON':'OFF';
-case 13:return state.grid?'ON':'OFF';case 14:return state.ground?'ON':'OFF';case 15:return state.safety?'ON':'OFF';
-case 16:return 'Relative';case 17:return state.sliceFollow?'ON':'OFF';case 18:return state.sectionY.toFixed(2)+' m';
-case 19:return state.exterior?'ON':'OFF';case 20:return state.animate&&state.representation==='motif'?'ON':'OFF';
-case 21:return ANCHORS[state.anchor][0];case 22:return state.representation==='motif'?(state.spherical?'ON':'OFF'):'n/a';case 23:return 'Center on magnets';default:return '';}}
-function drawMenu(){ctx.clearRect(0,0,1200,1520);ctx.fillStyle='rgba(7,21,33,.96)';ctx.fillRect(0,0,1200,1520);ctx.strokeStyle='#528d9f';ctx.lineWidth=6;ctx.strokeRect(8,8,1184,1504);ctx.fillStyle='#85ebdf';ctx.font='bold 63px system-ui';ctx.fillText('SPACEGROUP ATLAS',58,110);ctx.fillStyle='#d4e5f4';ctx.font='35px system-ui';ctx.fillText('Room-scale symmetry lab  ·  0.9.2',60,166);
-MENU[5]=menuCrystal()?'Native crystal lattice':'Pattern pack';
-MENU.forEach((title,i)=>{const y=216+i*47;ctx.fillStyle=i===state.menuRow?'rgba(55,154,165,.40)':'rgba(0,0,0,0)';ctx.fillRect(35,y-39,1130,48);ctx.fillStyle='#d7e8f8';ctx.font=i===state.menuRow?'bold 28px system-ui':'27px system-ui';ctx.fillText(title,63,y);ctx.fillStyle='#88ecdb';ctx.textAlign='right';ctx.fillText(menuValue(i),1123,y);ctx.textAlign='left';});ctx.font='30px system-ui';ctx.fillStyle='#aacbd4';ctx.fillText('Right stick: navigate / adjust    A: select    B: close',57,1480);
-gl.bindTexture(gl.TEXTURE_2D,menuTexture);gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,false);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,menuCanvas);}
-function anchorFocus(){const [label,p]=ANCHORS[state.anchor];let target=[0,1.5,-1.45];if(trackHead){const dir=norm([-trackHead[8],0,-trackHead[10]]);target=[trackHead[12]+dir[0]*1.15,trackHead[13]-.15,trackHead[14]+dir[2]*1.15];}const desired=cellPosition(p);const d=sub(target,desired);state.origin=add(state.origin,d);state.seed=mm(mt(...d),state.seed);state.dirty=true;notify('Focus · '+label);}
-function menuChange(direction=1){if(state.menuRow===0){systemStep(direction);drawMenu();return;}if(state.menuRow===1){pointGroupStep(direction);drawMenu();return;}const k=state.menuRow-2+(state.menuRow>17?1:0);const cycle=(name,list)=>setVal(name,list[(list.indexOf(state[name])+direction+list.length)%list.length]);
+function menuValue(k){
+ const p=PICKERS.find(item=>item.id===k);
+ if(p){
+  const id=activeAsset(p);
+  return id?p.items[id].label+'   '+(p.keys.indexOf(id)+1)+' / '+p.keys.length:
+   'Choose from '+p.keys.length+'   ›';
+ }
+ if(state.native&&['occupancy','safety','animate'].includes(k))return 'n/a';
+ const g=GROUPS[state.group];
  switch(k){
- case 0:cycleWithinPointGroup(direction);break;
- case 1:cycle('representation',['motif','sheet','slice']);break;
- case 2:if(state.representation==='slice')cycle('volume',VOLUMES);else cycle('motif',MOTIFS);break;
- case 3:if(menuCrystal())toggleLattice();else cycle('family',['opaque','line']);break;
- case 4:setVal('pattern',(state.pattern+direction+5)%5);break;
- case 5:cycle('quality',['safe','balanced','extended','custom']);break;
- case 6:setVal('period',clamp(Math.round((state.period+direction*.05)*20)/20,.1,2.5));break;
- case 7:setVal('radius',state.radius+direction);break;
- case 8:setVal('fadeStart',clamp(state.fadeStart+direction,0,state.radius));break;
- case 9:setVal('occupancy',clamp((Math.round(state.occupancy*100)+direction*2)/100,.03,.75));break;
- case 10:if(state.representation==='sheet')setVal('coverage',clamp(state.coverage+direction*.1,.1,1));break;
- case 11:cycle('fadeStyle',['contrast','off','dither','alpha','cut']);break;
- case 12:setVal('fadeViewer',!state.fadeViewer);break;
- case 13:setVal('grid',!state.grid);break;
- case 14:setVal('ground',!state.ground);break;
- case 15:setVal('safety',!state.safety);break;
- case 16:notify('Motif size is relative to cell period');break;
- case 17:setVal('sliceFollow',!state.sliceFollow);break;
- case 18:setVal('sectionY',clamp(state.sectionY+direction*.10,.25,3));break;
- case 19:setVal('exterior',!state.exterior);break;
- case 20:if(state.representation==='motif')setVal('animate',!state.animate);else notify('Generator animation is only in motif mode');break;
- case 21:state.anchor=(state.anchor+direction+4)%4;anchorFocus();break;
- case 22:if(state.representation==='motif')setVal('spherical',!state.spherical);break;
- case 23:perspectiveView();state.menu=false;break;
- case 24:state.menu=false;break;
- }drawMenu();}
+ case 'system':return g.system;
+ case 'point':return g.pointGroup;
+ case 'group':return '#'+g.id+' '+g.short;
+ case 'representation':return {motif:'3D motif',sheet:'2D fill',slice:'3D fill'}[state.representation];
+ case 'model':return state.representation==='slice'?(patterns[state.volume]?.label||state.volume):(crystals[state.motif]?.label||state.motif);
+ case 'family':return menuCrystal()?(state.native?'ON':'OFF')+' · #'+menuCrystal().group:state.family;
+ case 'pattern':return String(state.pattern+1);
+ case 'period':return Math.round(state.period*100)+' cm';
+ case 'radius':return state.radius+' periods'+(cropRadius()<state.radius?' · limited to '+cropRadius():heavyCrop()?' · high load':'');
+ case 'fadeStart':return state.fadeStart+' periods';
+ case 'occupancy':return Math.round(state.occupancy*100)+'% of cell';
+ case 'coverage':return state.representation==='sheet'?Math.round(state.coverage*100)+'%':'n/a';
+ case 'sectionY':return state.sectionY.toFixed(2)+' m';
+ case 'anchor':return ANCHORS[state.anchor][0];
+ case 'perspective':return 'Center on magnets';
+ case 'close':return '';
+ case 'spherical':if(state.representation!=='motif')return 'n/a';break;
+ }
+ return typeof state[k]==='boolean'?(state[k]?'ON':'OFF'):state[k];
+}
+function drawMenu(){
+ ctx.clearRect(0,0,1200,1520);ctx.fillStyle='rgba(7,21,33,.96)';ctx.fillRect(0,0,1200,1520);
+ ctx.strokeStyle='#528d9f';ctx.lineWidth=6;ctx.strokeRect(8,8,1184,1504);
+ ctx.fillStyle='#85ebdf';ctx.font='bold 55px system-ui';ctx.fillText('SPACEGROUP ATLAS',58,92);
+ ctx.fillStyle='#aacbd4';ctx.font='30px system-ui';ctx.textAlign='right';
+ ctx.fillText('v0.9.3',1123,89);ctx.textAlign='left';
+ MENU.forEach(([key,title],i)=>{
+  const y=160+i*46,selected=i===state.menuRow,shortcut=i<PICKERS.length;
+  if(key==='family'&&menuCrystal())title='Native crystal lattice';
+  ctx.fillStyle=selected?'#216775':shortcut?'#133743':'transparent';
+  ctx.fillRect(35,y-36,1130,45);
+  ctx.fillStyle=selected?'#ffffff':shortcut?'#8de9dc':'#d7e8f8';
+  ctx.font=selected||shortcut?'bold 29px system-ui':'27px system-ui';
+  ctx.fillText(title,63,y);
+  ctx.fillStyle='#a0f3e3';ctx.textAlign='right';
+  ctx.fillText(menuValue(key),1123,y);ctx.textAlign='left';
+ });
+ ctx.font='29px system-ui';ctx.fillStyle='#aacbd4';
+ ctx.fillText(session?'Right stick ↑↓ Move    ←→ or A / X Choose    B Close':'↑↓ Move     ←→ or Enter Choose     Esc Close',57,1481);
+ gl.bindTexture(gl.TEXTURE_2D,menuTexture);gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,false);
+ gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,menuCanvas);
+}
+function moveMenu(direction){
+ state.menuRow=(state.menuRow+direction+MENU.length)%MENU.length;
+ drawMenu();
+}
+function anchorFocus(){const [label,p]=ANCHORS[state.anchor];let target=[0,1.5,-1.45];if(trackHead){const dir=norm([-trackHead[8],0,-trackHead[10]]);target=[trackHead[12]+dir[0]*1.15,trackHead[13]-.15,trackHead[14]+dir[2]*1.15];}const desired=cellPosition(p);const d=sub(target,desired);state.origin=add(state.origin,d);state.seed=mm(mt(...d),state.seed);state.dirty=true;notify('Focus · '+label);}
+function menuChange(direction=1){
+ const [k]=MENU[state.menuRow],picker=PICKERS.find(p=>p.id===k);
+ const cycle=(name,list)=>setVal(name,list[(list.indexOf(state[name])+direction+list.length)%list.length]);
+ if(picker)cycleAsset(picker,direction);
+ else switch(k){
+ case 'system':systemStep(direction);break;
+ case 'point':pointGroupStep(direction);break;
+ case 'group':cycleWithinPointGroup(direction);break;
+ case 'representation':cycle(k,['motif','sheet','slice']);break;
+ case 'model':if(state.representation==='slice')cycle('volume',VOLUMES);else cycle('motif',MOTIFS);break;
+ case 'family':if(menuCrystal())toggleLattice();else cycle(k,['opaque','line']);break;
+ case 'pattern':setVal(k,(state.pattern+direction+5)%5);break;
+ case 'quality':cycle(k,['safe','balanced','extended','custom']);break;
+ case 'period':setVal(k,clamp(Math.round((state.period+direction*.05)*20)/20,.1,2.5));break;
+ case 'radius':case 'fadeStart':setVal(k,state[k]+direction);break;
+ case 'occupancy':setVal(k,clamp((Math.round(state.occupancy*100)+direction*2)/100,.03,.75));break;
+ case 'coverage':if(state.representation==='sheet')setVal(k,clamp(state.coverage+direction*.1,.1,1));break;
+ case 'fadeStyle':cycle(k,['contrast','off','dither','alpha','cut']);break;
+ case 'sectionY':setVal(k,clamp(state.sectionY+direction*.10,.25,3));break;
+ case 'animate':case 'spherical':if(state.representation==='motif')setVal(k,!state[k]);break;
+ case 'fadeViewer':case 'grid':case 'ground':case 'safety':case 'sliceFollow':case 'exterior':setVal(k,!state[k]);break;
+ case 'anchor':state.anchor=(state.anchor+direction+4)%4;anchorFocus();break;
+ case 'perspective':perspectiveView();closeMenu();break;
+ case 'close':closeMenu();break;
+ }
+ drawMenu();
+}
 function drawQuad(shader,vao,vp,model,tex){gl.useProgram(shader);gl.uniformMatrix4fv(uiU.vp,false,vp);gl.uniformMatrix4fv(uiU.model,false,model);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,tex);gl.uniform1i(uiU.tex,0);gl.bindVertexArray(vao);gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);gl.disable(gl.CULL_FACE);gl.disable(gl.DEPTH_TEST);gl.depthMask(false);gl.drawArrays(gl.TRIANGLES,0,6);gl.depthMask(true);gl.enable(gl.DEPTH_TEST);gl.disable(gl.BLEND);}
 function gpuInverseBasis(loc){const b=activeGroup().basisInv;
  gl.uniformMatrix3fv(loc,false,new Float32Array([b[0],b[3],b[6],b[1],b[4],b[7],b[2],b[5],b[8]]));}
@@ -987,7 +1067,20 @@ function headFromTracking(tracking){return mm(rig(),tracking);}
 // of that column, already accounted for by openMenu and moveByInput.
 function yawFromHead(m){return Math.atan2(m[8],m[10]);}
 function frameBody(m){return mm(mt(m[12],m[13],m[14]),ry(yawFromHead(m)));}
-function openMenu(head){state.menu=!state.menu;if(state.menu){const facing=yawFromHead(head),forward=[-Math.sin(facing),0,-Math.cos(facing)],center=[head[12]+forward[0]*1.32,head[13]-.06,head[14]+forward[2]*1.32];menuPose=mm(mt(...center),mm(ry(facing),session?ms(.82,1.04,1):ms(.55,.70,1)));drawMenu();}notify(state.menu?'Menu · right stick and A':'Menu closed');}
+function closeMenu(){
+ state.menu=false;
+ if(!session)$('panel').style.display='';
+}
+function openMenu(head){
+ if(state.menu){closeMenu();return;}
+ state.menu=true;
+ if(!session)$('panel').style.display='none';
+ const facing=yawFromHead(head),forward=[-Math.sin(facing),0,-Math.cos(facing)];
+ const center=[head[12]+forward[0]*1.32,head[13]-(session ? .06 : 0),head[14]+forward[2]*1.32];
+ const size=Math.min(.70,.9*cv.width/cv.height);
+ menuPose=mm(mt(...center),mm(ry(facing),session?ms(.82,1.04,1):ms(size*1200/1520,size,1)));
+ drawMenu();
+}
 function moveByInput(dt,f,r,up=0){const m=trackHead||mm(mt(player.x,1.6,player.z),ry(player.yaw)),yaw=yawFromHead(m),s=player.speed*dt;if(f||r){const d=Math.hypot(f,r)||1;f/=Math.max(1,d);r/=Math.max(1,d);player.x+=(-Math.sin(yaw)*f+Math.cos(yaw)*r)*s;player.z+=(-Math.cos(yaw)*f-Math.sin(yaw)*r)*s;}player.y+=up*s;}
 function turnAroundHead(delta,tracking){const before=headFromTracking(tracking),x=before[12],z=before[14];player.yaw+=delta;const after=headFromTracking(tracking);player.x+=x-after[12];player.z+=z-after[14];}
 function pick(rayOrigin,rayDirection){if(state.representation!=='motif')return null;const r=state.occupancy*.85;let best=null,tbest=Infinity;
@@ -1050,8 +1143,8 @@ function dead(v){return Math.abs(v)<.18?0:v;}
 function controllerInput(frame,pose,dt,head){for(const src of session.inputSources){if(!src.gamepad)continue;const pad=src.gamepad,side=src.handedness,axes=pad.axes;let ax=dead(axes.length>=4?axes[axes.length-2]:axes[0]||0),ay=dead(axes.length>=4?axes[axes.length-1]:axes[1]||0);
 if(side==='left')moveByInput(dt,-ay,ax,0);
 if(side==='right'){
- if(state.menu){if(once('menu-v',Math.abs(ay)>.65))state.menuRow=(state.menuRow+(ay>0?1:-1)+MENU.length)%MENU.length;
- if(once('menu-h',Math.abs(ax)>.65))menuChange(ax>0?1:-1);
+ if(state.menu){if(once('menu-v',Math.abs(ay)>.65))moveMenu(ay>0?1:-1);
+ if(once('menu-h',Math.abs(ax)>.65)&&Math.abs(ay)<.65)menuChange(ax>0?1:-1);
  if(Math.abs(ay)<.35)pressed.set('menu-v',false);if(Math.abs(ax)<.35)pressed.set('menu-h',false);
  }else{if(once('snap',Math.abs(ax)>.72))turnAroundHead(-Math.sign(ax)*PI/6,pose.transform.matrix);if(Math.abs(ax)<.36)pressed.set('snap',false);moveByInput(dt,0,0,-ay*.5);}}
 if(side==='left'&&once('grab',!!pad.buttons[0]?.pressed)){
@@ -1138,7 +1231,16 @@ for(const [name,fn] of Object.entries({group:v=>setVal('group',+v),representatio
 $('perspective').onclick=perspectiveView;
 $('nativeLattice').onclick=toggleLattice;
 for(const k of ['spherical','safety','fadeViewer','grid','ground','animate','sliceFollow','exterior'])$(k).addEventListener('change',e=>setVal(k,e.target.checked));$('reset').onclick=resetAll;$('enter').onclick=enter;
-window.addEventListener('keydown',e=>{if(e.target instanceof HTMLInputElement||e.target instanceof HTMLSelectElement)return;keys.add(e.code);if(e.repeat)return;if(e.code==='BracketRight')changeGroup(state.group+1);if(e.code==='BracketLeft')changeGroup(state.group-1);if(e.code==='KeyM')nextMotif();if(e.code==='KeyH'){const head=mm(mt(player.x,player.y+1.64,player.z),ry(player.yaw));openMenu(head);}if(e.code==='KeyC'||e.code==='KeyV'){const h=mm(mt(player.x,player.y+1.64,player.z),ry(player.yaw));toggleGrab([h[12],h[13],h[14]],norm([-h[8],0,-h[10]]),h);}});
+window.addEventListener('keydown',e=>{if(e.target instanceof HTMLInputElement||e.target instanceof HTMLSelectElement)return;
+ if(!session&&state.menu&&['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Enter','Escape'].includes(e.code)){
+  e.preventDefault();
+  if(e.repeat)return;
+  if(e.code==='Escape')closeMenu();
+  else if(e.code==='ArrowUp'||e.code==='ArrowDown')moveMenu(e.code==='ArrowDown'?1:-1);
+  else menuChange(e.code==='ArrowLeft'?-1:1);
+  return;
+ }
+ keys.add(e.code);if(e.repeat)return;if(e.code==='BracketRight')changeGroup(state.group+1);if(e.code==='BracketLeft')changeGroup(state.group-1);if(e.code==='KeyM')nextMotif();if(e.code==='KeyH'){const head=mm(mt(player.x,player.y+1.64,player.z),ry(player.yaw));openMenu(head);}if(e.code==='KeyC'||e.code==='KeyV'){const h=mm(mt(player.x,player.y+1.64,player.z),ry(player.yaw));toggleGrab([h[12],h[13],h[14]],norm([-h[8],0,-h[10]]),h);}});
 window.addEventListener('keyup',e=>keys.delete(e.code));cv.addEventListener('pointerdown',e=>{drag=true;dragLast=[e.clientX,e.clientY];cv.setPointerCapture(e.pointerId);});cv.addEventListener('pointermove',e=>{if(!drag)return;player.yaw-=(e.clientX-dragLast[0])*.005;player.pitch=clamp(player.pitch-(e.clientY-dragLast[1])*.005,-1.25,1.25);dragLast=[e.clientX,e.clientY];});cv.addEventListener('pointerup',()=>drag=false);}
 try{syncUI();loadAssets().catch(error);requestAnimationFrame(desktop);}catch(e){error(e);}
 window.SPACEGROUP_DEBUG={GROUPS,state,closure,compose,key,cellOp,point,mm,resetAll,regen,changeGroup,canonicalKey,defaultSize,detR,get floorSource(){return floorSource},get volumeTexture(){return volumeTexture},getGLError(){return gl.getError()},get materialNames(){return loading?[]:VOLUMES.slice()},get canonicalCache(){return canonicalCache},get faceStats(){return window.SPACEGROUP_FUNDAMENTAL_FACES.map(x=>({facets:x.facets,triangles:x.i.length/3}))},get sheetCount(){return sheetMeshes[state.group]?.instances||0},get sheetTexture(){return texture[state.family+state.pattern]||null},menuChange,setVal,render};
