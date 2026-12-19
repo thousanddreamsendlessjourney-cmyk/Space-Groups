@@ -5,3 +5,11 @@ input[type=search]{width:100%;font:inherit;padding:9px 10px;background:#172a3d;c
 #sphereRow:not([hidden]){display:flex;align-items:center;gap:6px;margin-bottom:13px}
 #radiusHint{color:#ffc68d;display:block;font-size:11px}
 .group-details{background:#112438;border:1px solid #304c63;border-radius:8px;color:#badbe9;padding:9px 10px;font-size:12px;line-height:1.5}
+#crystalDetails,#volumeHint{margin-top:8px}
+#crystalTitle{color:#e6f4ff;letter-spacing:.02em}
+#atomKey{display:flex;flex-wrap:wrap;gap:6px 17px;margin:6px 0;color:#e6f4ff}
+#atomKey span{display:flex;align-items:center;gap:5px}
+#atomKey span::before{content:"";width:11px;height:11px;border-radius:50%;background:radial-gradient(circle at 32% 25%,#fff,var(--atom) 38%,#0007),var(--atom)}
+#nativeLattice{width:100%;margin-top:9px;padding:8px;color:#08232a;background:#85e5d7}
+#nativeLattice:disabled{opacity:.6;cursor:wait}
+.switches label[hidden]{display:none}

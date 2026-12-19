@@ -1,4 +1,4 @@
-/* Spacegroup Atlas 0.9 — self-contained WebGL2 + WebXR, no CDN.
+/* Spacegroup Atlas 0.9.2 — self-contained WebGL2 + WebXR, no CDN.
    CC0 geometry: Kenney Mini Forest and Pattern Packs. Source MIT.
    Group actions remain exact; the finite/faded viewing window is not a space-group invariant. */
 (()=>{'use strict';
@@ -32,10 +32,14 @@ function linInv(a){const [a0,b,c,d,e,f,g,h,i]=a;
  if(Math.abs(det)<1e-9)throw Error('Singular lattice basis');
  return [A,B,C,D,E,F,G,H,I].map(v=>v/det);}
 for(const g of GROUPS)g.basisInv=linInv(g.basis);
-function latticeVector(v){return scale(rV(GROUPS[state.group].basis,v),state.period);}
-function worldFrac(v){return rV(GROUPS[state.group].basisInv,scale(sub(v,state.origin),1/state.period));}
+// The native mesh already contains every distinct site in a conventional
+// cell. Repeat it only by translation, using the measured axial ratios.
+function activeModel(){const m=motifs[state.motif];return state.native?m.lattice:m;}
+function activeGroup(){return state.native?activeModel().group:GROUPS[state.group];}
+function latticeVector(v){return scale(rV(activeGroup().basis,v),state.period);}
+function worldFrac(v){return rV(activeGroup().basisInv,scale(sub(v,state.origin),1/state.period));}
 function cellPosition(frac){return add(state.origin,latticeVector(frac));}
-function cellBasis(){const b=GROUPS[state.group].basis,m=mid();for(let row=0;row<3;row++)for(let col=0;col<3;col++)m[col*4+row]=b[row*3+col]*state.period;return m;}
+function cellBasis(){const b=activeGroup().basis,m=mid();for(let row=0;row<3;row++)for(let col=0;col<3;col++)m[col*4+row]=b[row*3+col]*state.period;return m;}
 
 // Generator closures are independently verified in tools/build_group_database.py.
 for(const g of GROUPS)if(g.ops.length!==g.order)throw Error('Bad order for '+g.symbol);
@@ -52,9 +56,17 @@ const point=(m,p)=>[m[0]*p[0]+m[4]*p[1]+m[8]*p[2]+m[12],m[1]*p[0]+m[5]*p[1]+m[9]
 const sub=(a,b)=>a.map((x,i)=>x-b[i]),add=(a,b)=>a.map((x,i)=>x+b[i]),scale=(a,s)=>a.map(v=>v*s),len=a=>Math.hypot(...a),norm=a=>scale(a,1/(len(a)||1));
 function rod(a,b,w){const delta=sub(b,a),l=len(delta),y=norm(delta),axis=Math.abs(y[1])>.92?[1,0,0]:[0,1,0],x=norm([axis[1]*y[2]-axis[2]*y[1],axis[2]*y[0]-axis[0]*y[2],axis[0]*y[1]-axis[1]*y[0]]),z=[x[1]*y[2]-x[2]*y[1],x[2]*y[0]-x[0]*y[2],x[0]*y[1]-x[1]*y[0]],p=scale(add(a,b),.5);
  return new Float32Array([x[0]*w,x[1]*w,x[2]*w,0,y[0]*l,y[1]*l,y[2]*l,0,z[0]*w,z[1]*w,z[2]*w,0,...p,1]);}
+const crystals=window.ATLAS_CRYSTALS.catalog,{patterns,mapOrbits}=window.ATLAS_VOLUMES;
+const STOCK_VOLUMES=Array.from($('volume').options,o=>o.value);
+for(const [id,d] of Object.entries(crystals))
+ $('crystalOptions').appendChild(new Option(d.label+' · '+d.formula,id));
+for(const [id,d] of Object.entries(patterns))
+ $('sectionOptions').appendChild(new Option(d.label+' · '+d.detail,id));
 const MOTIFS=Array.from($('motif').options,o=>o.value);
+const VOLUMES=Array.from($('volume').options,o=>o.value);
 const MAX_RADIUS=Number($('radius').max);
 const state={spherical:false,autoFade:true,group:5,motif:'archer',volume:'oak',representation:'motif',family:'opaque',pattern:0,coverage:.22,sheetOpacity:.22,densityCoverage:.30,period:.6,radius:4,fadeStart:3,occupancy:.27,scaleMotif:false,quality:'safe',exterior:false,safety:true,fadeViewer:false,grid:true,ground:false,animate:false,sliceFollow:true,sectionY:1.2,fadeStyle:'contrast',origin:[0,1.38,-1.7],seedFrac:[.21,.34,.27],seed:mid(),safeRadius:0,seedRadius:1,selected:null,dirty:true,anchor:0,menu:false,menuRow:0,sliceAuto:false,followCenter:[0,0,0],fadeAnchor:null,sceneCount:0,fadeEnd:6};
+state.native=false;
 const player={x:0,y:0,z:0,yaw:0,pitch:0,speed:1.15};
 let session=null,ref=null,lastFrame=0,trackHead=null,trackFrame=null,keys=new Set(),pressed=new Map(),menuPose=mid(),drag=false,dragLast=null,grab=null,nearSelected=-1,texLoaded=false,toastTime=0;
 wire(); // Populate controls before compiling WebGL shaders.
@@ -64,6 +76,7 @@ function compile(vs,fs){const p=gl.createProgram();for(const [type,src] of [[gl.
 const VS=`#version 300 es
 precision highp float;
 layout(location=0) in vec3 aPos;layout(location=1) in vec3 aNormal;layout(location=2) in vec2 aUV;
+layout(location=9) in vec4 aNeighbor;
 layout(location=3) in vec4 iM0;layout(location=4) in vec4 iM1;layout(location=5) in vec4 iM2;layout(location=6) in vec4 iM3;layout(location=7) in vec3 iTint;layout(location=8) in vec3 iCell;
 // The group has at most 192 operations. Each cell shares this 12 KiB table.
 layout(std140) uniform Orbit { mat4 operations[192]; };
@@ -72,6 +85,13 @@ uniform bool uRadial;
 uniform vec3 uFadePoint;
 uniform mat4 uVP,uSeed;uniform mat3 uInvBasis;uniform vec3 uViewerCell,uOrigin;uniform float uPeriod,uFadeStart,uFadeEnd;uniform int uIsMotif,uFadeStyle;
 out vec3 vNormal,vTint,vPos;out vec2 vUV;out float vFade;
+float copyFade(vec3 center){
+ vec3 d=abs(uInvBasis*(center-uOrigin)/uPeriod-uViewerCell);
+ float tax=uRadial?distance(center,uFadePoint)/uPeriod:d.x+d.y+d.z;
+ float t=clamp((tax-uFadeStart)/max(.001,uFadeEnd-uFadeStart),0.,1.);
+ // Match the CPU tolerance when a whole shell is exactly at the cutoff.
+ return uFadeStyle==4||uFadeStart==uFadeEnd?(tax<=uFadeEnd+.0001?1.:0.):1.-t*t*(3.-2.*t);
+}
 void main(){
  mat4 gm=mat4(iM0,iM1,iM2,iM3);
  if(uOrder>0){
@@ -85,12 +105,14 @@ void main(){
  vNormal=normalize((uOrder>0?mat3(model):transpose(inverse(mat3(model))))*aNormal);
  vTint=uOrder>0?vec3(1.):iTint;
  vUV=aUV;
-vec3 originOfCopy=(model*vec4(0.,0.,0.,1.)).xyz;
-vec3 fractional=uInvBasis*(originOfCopy-uOrigin)/uPeriod;
-float tax=uRadial ? distance(originOfCopy,uFadePoint)/uPeriod :
- abs(fractional.x-uViewerCell.x)+abs(fractional.y-uViewerCell.y)+abs(fractional.z-uViewerCell.z);
-float t=clamp((tax-uFadeStart)/max(.001,uFadeEnd-uFadeStart),0.,1.);
-vFade=uIsMotif==0?1.:(uFadeStyle==4?(tax<=uFadeEnd?1.:0.):1.-t*t*(3.-2.*t));
+vec3 originOfCopy=model[3].xyz;
+vFade=uIsMotif==0?1.:copyFade(originOfCopy);
+if(uIsMotif==2 && any(notEqual(aNeighbor.xyz,vec3(0.)))){
+ // Both endpoints must survive the crop. Interpolate brightness along
+ // the full cylinder so it meets each of its atoms at the same shade.
+ float other=copyFade(originOfCopy+aNeighbor.xyz*uPeriod);
+ vFade=min(vFade,other)<=.0001?0.:mix(vFade,other,aNeighbor.w);
+}
 gl_Position=uVP*wp;
 if(vFade<=.0001)gl_Position=vec4(0.,0.,2.,1.);
 }`;
@@ -100,6 +122,7 @@ precision highp sampler3D;
 precision highp int;
 in vec3 vNormal,vTint,vPos;in vec2 vUV;in float vFade;
 uniform sampler2D uTex;uniform sampler3D uVolume;
+uniform vec3 uEye;
 uniform int uTextured,uFadeStyle,uIsFill,uPanelSym,uGroup;uniform mat3 uInvBasis;uniform float uCoverageThreshold,uPeriod;uniform vec3 uLight,uOrigin;
 out vec4 outColor;
 float bayer(vec2 p){ivec2 q=ivec2(mod(floor(p),4.));int i=q.x+4*q.y;float b[16]=float[16](0.,8.,2.,10.,12.,4.,14.,6.,3.,11.,1.,9.,15.,7.,13.,5.);return (b[i]+.5)/16.;}
@@ -145,7 +168,7 @@ void main(){
   float tileCount=max(1.,floor(uPeriod/.46+.5));
   vec2 sheetUV=vec2(c.x+c.z,c.y+c.z)*tileCount;
   // The finite-group panel stabilizer has been incorporated in the projection.
-  vec4 tex=uIsFill==1?texture(uVolume,uInvBasis*(vPos-uOrigin)/uPeriod):uTextured==1?texture(uTex,uIsFill==2?sheetUV:vUV):vec4(1.);
+  vec4 tex=uIsFill==1?texture(uVolume,uInvBasis*(vPos-uOrigin)/uPeriod):uTextured!=0?texture(uTex,uIsFill==2?sheetUV:vUV):vec4(1.);
 // Sheet material uses the original Kenney PNG alpha and color.
 if(tex.a<.02)discard;
 float fade=vFade;
@@ -154,6 +177,13 @@ if(fade<=.004)discard;
 if(uFadeStyle==0 && fade<.999 && fade<bayer(gl_FragCoord.xy))discard;
 float lighting=.74+.26*abs(dot(normalize(vNormal),normalize(uLight)));
 vec3 color=tex.rgb*vTint*lighting;
+if(uTextured==2){
+ // Smooth round atoms, with a small specular highlight for depth.
+ vec3 n=normalize(vNormal),l=normalize(uLight),v=normalize(uEye-vPos);
+ float diffuse=max(dot(n,l),0.);
+ float shine=pow(max(dot(n,normalize(v+l)),0.),32.);
+ color=tex.rgb*vTint*(.42+.62*diffuse+.13*max(n.y,0.))+.43*shine;
+}
 if(uFadeStyle==3)color=mix(vec3(.018,.039,.066),color,fade);
 // Kenney textures were uploaded premultiplied. ONE / ONE_MINUS_SRC_ALPHA
  // prevents dark RGB under transparent edge pixels from producing black seams.
@@ -173,7 +203,8 @@ out vec4 outColor;
 void main(){
  // This is a single fully opaque section through a SOLID RGB volume. Alpha is
  // auxiliary morphology and must not erase the material's quieter interior.
- vec3 f=texture(uVolume,uInvBasis*(vPos-uOrigin)/uPeriod).rgb;
+ // Canonical grid point i/N is stored at texel center (i+0.5)/N.
+ vec3 f=texture(uVolume,uInvBasis*(vPos-uOrigin)/uPeriod+.5/vec3(textureSize(uVolume,0))).rgb;
  float contrast=1.15;
  outColor=vec4(clamp((f-.5)*contrast+.5,0.,1.),1.);
 }`;
@@ -203,7 +234,7 @@ out vec4 outColor;
 void main(){
  // The *whole solid block exterior* is displayed, not a sparse isodensity cloud.
  vec3 f=uInvBasis*(vWorld-uOrigin)/uPeriod;
- vec3 color=texture(uVolume,f).rgb;
+ vec3 color=texture(uVolume,f+.5/vec3(textureSize(uVolume,0))).rgb;
  // Surface-facing light variation, without reading the voxel density as an isosurface.
  vec3 n=normalize(cross(dFdx(vWorld),dFdy(vWorld)));
  float light=.73+.27*abs(dot(n,normalize(vec3(.4,.85,.36))));
@@ -220,6 +251,7 @@ gl.bufferData(gl.UNIFORM_BUFFER,192*64,gl.DYNAMIC_DRAW);
 gl.uniformBlockBinding(meshShader,gl.getUniformBlockIndex(meshShader,'Orbit'),0);
 gl.bindBufferBase(gl.UNIFORM_BUFFER,0,orbitBuffer);
 const mU={order:un(meshShader,'uOrder'),radial:un(meshShader,'uRadial'),fadePoint:un(meshShader,'uFadePoint'),vp:un(meshShader,'uVP'),seed:un(meshShader,'uSeed'),viewer:un(meshShader,'uViewerCell'),origin:un(meshShader,'uOrigin'),period:un(meshShader,'uPeriod'),s0:un(meshShader,'uFadeStart'),s1:un(meshShader,'uFadeEnd'),txt:un(meshShader,'uTextured'),mode:un(meshShader,'uFadeStyle'),fill:un(meshShader,'uIsFill'),motif:un(meshShader,'uIsMotif'),cover:un(meshShader,'uCoverageThreshold'),tex:un(meshShader,'uTex'),volume:un(meshShader,'uVolume'),light:un(meshShader,'uLight'),panelSym:un(meshShader,'uPanelSym'),group:un(meshShader,'uGroup'),basisInv:un(meshShader,'uInvBasis'),basisInvV:un(meshShader,'uInvBasis')};
+mU.eye=un(meshShader,'uEye');
 const sU={vp:un(sliceShader,'uVP'),plane:un(sliceShader,'uPlane'),origin:un(sliceShader,'uOrigin'),period:un(sliceShader,'uPeriod'),cover:un(sliceShader,'uCoverageThreshold'),volume:un(sliceShader,'uVolume'),basisInv:un(sliceShader,'uInvBasis')};
 const uiU={vp:un(uiShader,'uVP'),model:un(uiShader,'uModel'),tex:un(uiShader,'uTex')};
 const fU={vp:un(floorShader,'uVP'),model:un(floorShader,'uModel'),center:un(floorShader,'uCenter'),near:un(floorShader,'uNear'),far:un(floorShader,'uFar')};
@@ -228,6 +260,14 @@ function mesh(geom,orbit=false){const vao=gl.createVertexArray();gl.bindVertexAr
 const ib=gl.createBuffer();gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,ib);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,geom.i,gl.STATIC_DRAW);
 const instance=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,instance);gl.bufferData(gl.ARRAY_BUFFER,88,gl.DYNAMIC_DRAW);
 if(orbit){
+ if(geom.neighbors){
+  const neighbor=gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER,neighbor);
+  gl.bufferData(gl.ARRAY_BUFFER,geom.neighbors,gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(9);
+  gl.vertexAttribPointer(9,4,gl.FLOAT,false,16,0);
+  gl.bindBuffer(gl.ARRAY_BUFFER,instance);
+ }
  // One translation per conventional cell, advanced once per group order.
  gl.enableVertexAttribArray(8);
  gl.vertexAttribPointer(8,3,gl.FLOAT,false,12,0);
@@ -277,9 +317,12 @@ function motifPalette(){
   82,178,255,255, 255,100,87,255, 255,193,68,255, 69,239,213,255,
   255,99,157,255, 175,242,90,255, 122,138,255,255, 255,255,255,255
  ]);
+ return swatches(colors);
+}
+function swatches(colors){
  const tex=gl.createTexture();
  gl.bindTexture(gl.TEXTURE_2D,tex);
- gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,8,1,0,gl.RGBA,gl.UNSIGNED_BYTE,colors);
+ gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,colors.length/4,1,0,gl.RGBA,gl.UNSIGNED_BYTE,colors);
  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);
  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
  return tex;
@@ -339,18 +382,40 @@ function simpleGeometry(name){
  }else throw Error('Unknown motif '+name);
  return {v:new Float32Array(vertices),i:new Uint16Array(indices)};
 }
-function registerMotif(name,geom,tex){
- const model=motifs[name]=mesh(geom,true);
- demoMeshes[name]=mesh(geom);
+function orbitModel(geom,tex){
+ const model=mesh(geom,true);
  model.texture=tex;
  model.radius=0;
  for(let j=0;j<geom.v.length;j+=8)
   model.radius=Math.max(model.radius,Math.hypot(geom.v[j],geom.v[j+1],geom.v[j+2]));
+ return model;
+}
+function registerMotif(name,geom,tex){
+ motifs[name]=orbitModel(geom,tex);
+ demoMeshes[name]=mesh(geom);
+}
+function registerCrystal(name,d){
+ const {expand,geometry}=window.ATLAS_CRYSTALS;
+ const structure=expand(d,GROUPS[d.group-1]);
+ const colors=[...Object.values(d.colors),d.stick].flatMap(hex=>{
+  const c=parseInt(hex.slice(1),16);
+  return [c>>16,c>>8&255,c&255,255];
+ });
+ const palette=swatches(new Uint8Array(colors));
+ registerMotif(name,geometry(d,structure,false),palette);
+ const lattice=orbitModel(geometry(d,structure,true),palette);
+ const basis=structure.basis.map(x=>x/d.cell[0]);
+ lattice.group={basis,basisInv:linInv(basis),order:1,ops:[op(I3)]};
+ motifs[name].lattice=lattice;
 }
 async function loadAssets(){
  texture.forest=await loadImg('assets/forest_colormap.png');
  const palette=motifPalette();
  for(const name of MOTIFS){
+  if(crystals[name]){
+   registerCrystal(name,crystals[name]);
+   continue;
+  }
   if(!['archer','target','tree'].includes(name)){
    registerMotif(name,simpleGeometry(name),palette);
    continue;
@@ -360,8 +425,9 @@ async function loadAssets(){
   registerMotif(name,{v:new Float32Array(data,8,n*8),i:new Uint16Array(data,8+n*32,count)},texture.forest);
  }
  for(const type of ['opaque','line'])for(let i=0;i<5;i++)texture[type+i]=await loadImg(`assets/${type}_${(type==='opaque'?[7,12,16,23,27]:[2,7,12,18,25])[i].toString().padStart(2,'0')}.png`);
-// Keep all solid fields available for immediate menu switching, including file:// usage.
-for(const kind of ['oak','walnut','strata']){
+// The original three fields have compressed sources. Teaching solids are
+// evaluated on demand into the same 144³ upload buffer, including offline.
+for(const kind of STOCK_VOLUMES){
  const deflated=await loadBinary('assets/volume_'+kind+'.zlib');
    if(typeof DecompressionStream==='undefined')throw Error('This browser requires DecompressionStream for the compressed solid materials.');
    const stream=new Blob([deflated]).stream().pipeThrough(new DecompressionStream('deflate'));
@@ -375,7 +441,8 @@ sheetMeshes=new Array(GROUPS.length).fill(null);
 loading=false;changeGroup(state.group);syncUI();notify('Ready · solid textures available');}
 // Independent material paths: periodic Kenney PNG walls and symmetry-remapped
 // solid voxels. Geometry, not arbitrary decorative 2D linework, is equivariant.
-const VOL_N=144,SOURCE_VOL_N=128,volumeHist=new Uint32Array(256);
+const VOL_N=144,SOURCE_VOL_N=128;
+let volumePixels=null;
 function upload3D(existing,data,N=VOL_N){const tex=existing||gl.createTexture();
  // WebGL forbids UNPACK_FLIP_Y_WEBGL and UNPACK_PREMULTIPLY_ALPHA_WEBGL
  // with texImage3D(ArrayBufferView). Prior 2D image uploads set FLIP_Y=true,
@@ -387,74 +454,107 @@ function upload3D(existing,data,N=VOL_N){const tex=existing||gl.createTexture();
  gl.texParameteri(gl.TEXTURE_3D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
  gl.texParameteri(gl.TEXTURE_3D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
  for(const axis of [gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T,gl.TEXTURE_WRAP_R])gl.texParameteri(gl.TEXTURE_3D,axis,gl.REPEAT);
- gl.texImage3D(gl.TEXTURE_3D,0,gl.RGBA8,N,N,N,0,gl.RGBA,gl.UNSIGNED_BYTE,data);
+ if(existing)gl.texSubImage3D(gl.TEXTURE_3D,0,0,0,0,N,N,N,gl.RGBA,gl.UNSIGNED_BYTE,data);
+ else gl.texImage3D(gl.TEXTURE_3D,0,gl.RGBA8,N,N,N,0,gl.RGBA,gl.UNSIGNED_BYTE,data);
  const error=gl.getError();if(error!==gl.NO_ERROR)throw Error('3D texture upload failed: WebGL error 0x'+error.toString(16));
  return tex;}
-function canonicalPoint(x,y,z,ops){let bx=2,by=2,bz=2;
- for(const o of ops){const r=o.r,t=o.t;
- const X=mod(r[0]*x+r[1]*y+r[2]*z+t[0]),Y=mod(r[3]*x+r[4]*y+r[5]*z+t[1]),Z=mod(r[6]*x+r[7]*y+r[8]*z+t[2]);
- if(X<bx-1e-7||(Math.abs(X-bx)<1e-7&&(Y<by-1e-7||(Math.abs(Y-by)<1e-7&&Z<bz)))){bx=X;by=Y;bz=Z;}}
- return [bx,by,bz];}
-// Sample a whole 3D colored solid generated offline from editable, reproducible
-// mathematical grain/lamination models. The Blender shader graphs were not baked;
-// these are adaptations and are labeled as such in the UI and README.
-// The grid count is divisible by 24 so fractional screw/glide translations
-// can map its discrete samples into one another. Grid interpolation is approximate.
 const canonicalCache=new Map();
 function canonicalMap(g){
  if(canonicalCache.has(g))return canonicalCache.get(g);
- const N=VOL_N,count=N*N*N,parent=new Uint32Array(count),gens=GROUPS[g].gens;
- for(let i=0;i<count;i++)parent[i]=i;
- const root=a=>{while(parent[a]!==a){parent[a]=parent[parent[a]];a=parent[a];}return a;};
- for(const o of gens){
-  const r=o.r,t=o.t,ox=Math.round(t[0]*N),oy=Math.round(t[1]*N),oz=Math.round(t[2]*N);
-  for(let z=0;z<N;z++)for(let y=0;y<N;y++)for(let x=0;x<N;x++){
-   const wrap=k=>((k%N)+N)%N;
-   const X=wrap(r[0]*x+r[1]*y+r[2]*z+ox);
-   const Y=wrap(r[3]*x+r[4]*y+r[5]*z+oy);
-   const Z=wrap(r[6]*x+r[7]*y+r[8]*z+oz);
-   const a=x+N*(y+N*z),b=X+N*(Y+N*Z);
-   let ra=root(a),rb=root(b);
-   if(ra!==rb){if(ra<rb)parent[rb]=ra;else parent[ra]=rb;}
-  }
- }
- for(let i=0;i<count;i++)parent[i]=root(i);
- canonicalCache.clear();canonicalCache.set(g,parent);return parent;
+ const map=canonicalCache.values().next().value||new Uint32Array(VOL_N**3);
+ canonicalCache.clear();
+ mapOrbits(GROUPS[g].ops,VOL_N,map);
+ canonicalCache.set(g,map);
+ return map;
 }
 function rebuildVolume(){if(loading||!volumeDirty||state.representation!=='slice')return;
- const N=VOL_N,S=SOURCE_VOL_N,source=solidVolumes[state.volume];
- if(!source)throw Error('Missing solid texture '+state.volume);
- const vox=new Uint8Array(N*N*N*4),map=canonicalMap(state.group);
- volumeHist.fill(0);
- for(let z=0;z<N;z++)for(let y=0;y<N;y++)for(let x=0;x<N;x++){
-  const i=x+N*(y+N*z),m=map[i],vz=Math.floor(m/(N*N)),vy=Math.floor(m/N)%N,vx=m%N;
-  const b=4*(Math.min(S-1,Math.floor(vx*S/N))+S*(Math.min(S-1,Math.floor(vy*S/N))+S*Math.min(S-1,Math.floor(vz*S/N))));
-  const a=i*4;vox[a]=source[b];vox[a+1]=source[b+1];vox[a+2]=source[b+2];vox[a+3]=source[b+3];
-  volumeHist[vox[a+3]]++;
+ const N=VOL_N,S=SOURCE_VOL_N,map=canonicalMap(state.group);
+ const pattern=patterns[state.volume];
+ const source=pattern?null:new Uint32Array(solidVolumes[state.volume].buffer);
+ const index=Uint8Array.from({length:N},(_,i)=>Math.floor(i*S/N));
+ const sample=pattern?pattern.make(N):(x,y,z)=>source[index[x]+S*(index[y]+S*index[z])];
+ if(!volumePixels)volumePixels=new Uint32Array(N**3);
+ // The smallest index is canonical, so representatives are ready
+ // before their copies. Only one evaluation per orbit, even in Fm-3m.
+ let i=0;
+ for(let z=0;z<N;z++)for(let y=0;y<N;y++)for(let x=0;x<N;x++,i++){
+  const m=map[i];
+  volumePixels[i]=m===i?sample(x,y,z):volumePixels[m];
  }
- volumeTexture=upload3D(volumeTexture,vox);volumeDirty=false;
+ volumeTexture=upload3D(volumeTexture,new Uint8Array(volumePixels.buffer));volumeDirty=false;
 }
 function updateCoverageThreshold(){volumeThreshold=state.coverage;}
 function rec(m,tint,cell,extra={}){return {m,tint,cell,...extra};}
-function safeCrop(){const n=GROUPS[state.group].order;
+function safeCrop(){
+ if(state.native)return 3;
+ const n=GROUPS[state.group].order;
  return n>=96?1:n>48?2:n>24?4:n>8?5:6;}
+// An inherited radius of 16 can mean millions of copies. Keep the user's
+// requested radius for simpler motifs but budget the detailed ones by cost.
+function cropRadius(){
+ if(loading||state.representation!=='motif'||!crystals[state.motif])return state.radius;
+ const g=activeGroup(),triangles=activeModel().count/3;
+ const cellsPerR3=state.spherical?4*PI/(3*Math.abs(detR(g.basis))):4/3;
+ const budget=state.quality==='safe'?750000:1500000;
+ return clamp(Math.floor(Math.cbrt(budget/(triangles*g.order*cellsPerR3))),1,state.radius);
+}
 function changeGroup(i){
+ const centered=!state.fadeAnchor||len(sub(state.fadeAnchor,cellPosition([.5,.5,.5])))<1e-5;
  state.group=(i+GROUPS.length)%GROUPS.length;volumeDirty=true;
+ if(state.native&&GROUPS[state.group].id!==crystals[state.motif].group)state.native=false;
+ if(centered)state.fadeAnchor=cellPosition([.5,.5,.5]);
  if(state.quality==='safe'||state.quality==='balanced'){
   const r=safeCrop()+(state.quality==='balanced'?1:0);
   state.radius=r;state.fadeStart=Math.max(0,r-2);state.autoFade=true;
  }
- state.seedFrac=state.safety?[.211,.347,.273]:[0,0,0];resetSeed();
+ resetSeed();
  state.dirty=true;if($('group'))rebuildGroupList();syncUI();notify('#'+GROUPS[state.group].id+' '+GROUPS[state.group].short+' · '+GROUPS[state.group].system);
+}
+function toggleLattice(){
+ const d=crystals[state.motif];
+ if(loading||!d||state.representation!=='motif')return;
+ state.native=!state.native;
+ state.animate=false;
+ state.fadeAnchor=null;
+ $('crystalSystem').value='all';rebuildPointGroups();
+ $('pointGroup').value='all';$('groupSearch').value='';
+ changeGroup(d.group-1);
+ notify(d.label+(state.native?' · connected lattice · #'+d.group:' · movable fragments'));
+}
+// Choose a general position away from nearby symmetry mates. A single
+// fixed seed is almost on a mirror in some of the centered cubic groups.
+function crystalSeed(){
+ const g=GROUPS[state.group];
+ if(g.seed)return g.seed.slice();
+ let best=-1;
+ for(const p of [[.211,.347,.273],[.043,.131,.302],[.121,.259,.422],
+                  [.318,.138,.236],[.063,.284,.166],[.156,.394,.082]]){
+  let nearest=Infinity;
+  for(const o of g.ops.slice(1)){
+   const delta=sub(add(rV(o.r,p),o.t),p).map(x=>x-Math.round(x));
+   nearest=Math.min(nearest,len(rV(g.basis,delta)));
+  }
+  if(nearest>best){best=nearest;g.seed=p;}
+ }
+ return g.seed.slice();
 }
 function initialPose(){return mt(...cellPosition(state.seedFrac));}
 function safeSize(){const ops=GROUPS[state.group].ops,p=state.seedFrac;const centers=[];for(const o of ops)for(let x=-1;x<=1;x++)for(let y=-1;y<=1;y++)for(let z=-1;z<=1;z++){const v=rV(o.r,p);centers.push([v[0]+o.t[0]+x,v[1]+o.t[1]+y,v[2]+o.t[2]+z]);}let min=Infinity;for(const q of centers){const d=len(latticeVector(sub(q,p)));if(d>1e-5)min=Math.min(min,d);}return min;}
-function defaultSize(){const rad=motifs[state.motif]?.radius;
-const desired=state.period*state.occupancy;return state.safety?Math.min(desired,Math.max(.01,safeSize()*.48/(rad||.8))):desired;}
-function resetSeed(){state.seedFrac=state.safety?[.211,.347,.273]:[0,0,0];grab=null;state.canonKey=null;state.animBase=null;state.animPhase=0;const p=initialPose();state.seed=mm(p,ms(defaultSize()));state.dirty=true;}
+function defaultSize(){
+ if(state.native)return state.period;
+ const rad=activeModel()?.radius,desired=state.period*state.occupancy;
+ if(!state.safety)return desired;
+ const floor=crystals[state.motif]?0:.01;
+ return Math.min(desired,Math.max(floor,safeSize()*.48/(rad||.8)));
+}
+function resetSeed(){
+ state.seedFrac=state.native?[.5,.5,.5]:!state.safety?[0,0,0]:crystals[state.motif]?crystalSeed():[.211,.347,.273];
+ grab=null;state.canonKey=null;state.animBase=null;state.animPhase=0;
+ state.seed=mm(initialPose(),ms(defaultSize()));state.dirty=true;
+}
 function resetAll(){player.x=0;player.y=0;player.z=0;player.yaw=0;player.pitch=0;state.origin=[0,1.38,-1.7];state.fadeAnchor=null;resetSeed();notify('Seed and view reset');}
 function cellOp(c,o){
- const g=GROUPS[state.group],B=g.basis,inv=g.basisInv;
+ const g=activeGroup(),B=g.basis,inv=g.basisInv;
  const R=rMult(rMult(B,o.r),inv);
  const t=add(state.origin,latticeVector(add(c,o.t)));
  return affine(R,sub(t,rV(R,state.origin)));
@@ -463,7 +563,7 @@ function cellOp(c,o){
 // 192-operation cell sends the same three floats as a one-operation cell.
 let orbit=null;
 function updateOperations(){
- const g=GROUPS[state.group],seed=worldFrac(state.seed.subarray(12,15));
+ const g=activeGroup(),seed=worldFrac(state.seed.subarray(12,15));
  let changed=false;
  for(let i=0;i<g.order;i++){
   const op=g.ops[i],p=add(rV(op.r,seed),op.t),shift=p.map(Math.floor);
@@ -482,11 +582,11 @@ function updateOperations(){
 }
 function cropDistance(x,y,z){
  if(!state.spherical)return Math.abs(x)+Math.abs(y)+Math.abs(z);
- const b=GROUPS[state.group].basis;
+ const b=activeGroup().basis;
  return Math.hypot(b[0]*x+b[1]*y+b[2]*z,b[3]*x+b[4]*y+b[5]*z,b[6]*x+b[7]*y+b[8]*z);
 }
 function buildOrbit(fadePoint){
- const g=GROUPS[state.group],R=state.radius,center=worldFrac(fadePoint);
+ const g=activeGroup(),R=state.effectiveRadius,center=worldFrac(fadePoint);
  const cellCenter=state.followCenter.map(x=>x+.5);
  const anchor=state.fadeViewer?cellCenter:center;
  // Corner bounds also cover oblique cells. The inverse basis gives the
@@ -518,7 +618,7 @@ function buildOrbit(fadePoint){
   count+=n;
  }
  orbit.visible=new Float32Array(3*orbit.cells.length);
- const obj=motifs[state.motif];
+ const obj=activeModel();
  gl.bindVertexArray(obj.vao);
  gl.vertexAttribDivisor(8,g.order);
  gl.bindVertexArray(null);
@@ -540,7 +640,7 @@ function intersectsView(planes,center,radius){
 }
 function prepareOrbit(views){
  if(!orbit||state.representation!=='motif')return;
- const obj=motifs[state.motif],frusta=views.map(frustumPlanes);
+ const obj=activeModel(),frusta=views.map(frustumPlanes);
  // In follow mode cell crossings only translate the cached pool. Move the
  // clipping planes into the same space instead of rebuilding all the cells.
  const shift=orbit.translation;
@@ -559,7 +659,7 @@ function prepareOrbit(views){
    offsets[n++]=x;
   }
  }
- const instances=n/3*GROUPS[state.group].order;
+ const instances=n/3*activeGroup().order;
  if(changed||instances!==obj.instances){
   obj.instances=instances;
   if(n){
@@ -571,7 +671,7 @@ function prepareOrbit(views){
 }
 // Materialize an individual operation only on demand for a grab.
 function* nearbyInstances(position,reach){
- if(!orbit)return;
+ if(!orbit||state.dirty||state.native)return;
  const g=GROUPS[state.group],anchor=worldFrac(state.fadeViewer&&trackHead?trackHead.subarray(12,15):state.fadeAnchor);
  const local=sub(position,orbit.translation);
  for(const item of orbit.cells){
@@ -579,13 +679,13 @@ function* nearbyInstances(position,reach){
   const cell=add(item.cell,orbit.shift);
   for(let i=0;i<g.order;i++){
    const {offset,shift}=orbit.ops[i],d=sub(add(cell,offset),anchor);
-   if(cropDistance(...d)>state.radius+.0001)continue;
+   if(cropDistance(...d)>state.effectiveRadius+.0001)continue;
    yield {m:cellOp(sub(cell,shift),g.ops[i]),center:cellPosition(add(cell,offset))};
   }
  }
 }
 function regen(){if(loading)return;state.dirty=false;
-const rodRecords=[],sheetRecords=[],L=state.period,R=state.radius;
+const rodRecords=[],sheetRecords=[],L=state.period,R=cropRadius();
 if(state.representation==='slice'&&volumeDirty)rebuildVolume();
 const camera=trackHead?Array.from(trackHead.slice(12,15)):[player.x,player.y+1.64,player.z];
 if(!state.fadeAnchor)state.fadeAnchor=cellPosition([.5,.5,.5]);
@@ -611,22 +711,52 @@ if(state.representation==='motif')buildOrbit(fadePoint);
 if(state.representation==='sheet'){sheetRecordsSorted=sheetRecords;lastSheetEye=null;upload(ensureSheetMesh(state.group),sheetRecords);}
 upload(rods,rodRecords);syncStats();}
 function syncStats(){
- $('radiusHint').textContent=heavyCrop()?'Large crop · reduce the radius if movement stutters.':'';
- const g=GROUPS[state.group];$('status').textContent=`${g.system.toUpperCase()} · ${g.symbol} · #${g.id} · ${g.ops.length} operations\n${state.sceneCount.toLocaleString()} ${state.representation==='motif'&&(state.fadeViewer||grab)?'buffered':'loaded'} instances · ${Math.round(state.period*100)} cm cell scale\n${state.safety?'Safe initial placement':'Free initial placement'} · ${state.representation==='slice'?'Solid '+state.volume+' / section':state.representation==='sheet'?'Full fundamental-face orbit':'3D motif orbit'}${state.sceneCount>20000?'\nHigh instance count: reduce radius if Quest performance drops':''}`;}
+ const r=cropRadius();
+ $('radiusHint').textContent=r<state.radius?'Crystal detail limits this crop to '+r+' periods.':heavyCrop()?'Large crop · reduce the radius if movement stutters.':'';
+ const g=GROUPS[state.group],material=patterns[state.volume]?.label||state.volume;
+ const mode=state.representation==='slice'?material+' · '+(state.exterior?'exterior':'section'):
+  state.representation==='sheet'?'Full fundamental-face orbit':state.native?'Connected crystal · one copy per cell':
+  (state.safety?'Safe initial placement':'Free initial placement')+' · 3D motif orbit';
+ const count=state.representation==='slice'?'144³ samples':state.sceneCount.toLocaleString()+
+  (state.representation==='motif'&&(state.fadeViewer||grab)?' buffered':' loaded')+' instances';
+ $('status').textContent=`${g.system.toUpperCase()} · ${g.symbol} · #${g.id} · ${g.ops.length} operations\n${count} · ${Math.round(state.period*100)} cm cell scale\n${mode}${state.sceneCount>20000?'\nHigh instance count: reduce radius if Quest performance drops':''}`;
+}
 function heavyCrop(){
  return state.radius>8 || (state.representation==='motif'&&state.radius>safeCrop()&&GROUPS[state.group].order>=24);
+}
+function syncAssetDetails(){
+ const d=crystals[state.motif],solid=patterns[state.volume];
+ $('volumeHint').hidden=!solid;
+ $('volumeHint').textContent=solid?.hint||'';
+ $('crystalDetails').hidden=!d;
+ $('occupancyRow').hidden=state.representation!=='motif'||state.native;
+ $('animateRow').hidden=state.representation!=='motif'||state.native;
+ $('safety').parentElement.hidden=state.native;
+ if(!d)return;
+ const label='#'+d.group+' '+GROUPS[d.group-1].short;
+ $('crystalTitle').textContent=d.formula+' · '+label+' · '+(state.native?'Native lattice':'Fragment');
+ const swatches=Object.entries(d.colors).map(([element,color])=>{
+  const chip=document.createElement('span');
+  chip.textContent=element;chip.style.setProperty('--atom',color);
+  return chip;
+ });
+ $('atomKey').replaceChildren(...swatches);
+ $('crystalHint').textContent=state.native?'Cell edges follow the measured proportions. Change groups to return to movable fragments.':
+  d.hint+' Repeated by #'+GROUPS[state.group].id+'.';
+ $('nativeLattice').textContent=state.native?'Return to movable fragments':'Show native lattice · '+label;
+ $('nativeLattice').disabled=loading;
 }
 function syncUI(){for(const [id,value] of Object.entries({group:state.group,motif:state.motif,volume:state.volume,representation:state.representation,family:state.family,pattern:state.pattern,coverage:state.coverage*100,period:state.period,radius:state.radius,fadeStart:state.fadeStart,occupancy:state.occupancy*100,sectionY:state.sectionY,fadeStyle:state.fadeStyle,quality:state.quality}))$(id).value=String(value);
 $('sphereRow').hidden=state.representation!=='motif';
 for(const k of ['spherical','safety','fadeViewer','grid','ground','animate','sliceFollow','exterior'])$(k).checked=state[k];
 $('periodValue').textContent=state.period.toFixed(2)+' m';$('radiusValue').textContent=state.radius+' periods';$('fadeStartValue').textContent=state.fadeStart+' periods';$('occupancyValue').textContent=Math.round(state.occupancy*100)+'% of cell';$('sectionYValue').textContent=state.sectionY.toFixed(2)+' m';$('coverageValue').textContent=Math.round(state.coverage*100)+'%';$('coverageLabel').textContent='Wall opacity';
 $('volumeRow').hidden=state.representation!=='slice';$('motifRow').hidden=state.representation!=='motif';$('occupancyRow').hidden=state.representation!=='motif';$('familyRow').hidden=state.representation!=='sheet';$('textureRow').hidden=state.representation!=='sheet';$('coverageRow').hidden=state.representation!=='sheet';$('sliceDepthRow').hidden=state.representation!=='slice';$('exteriorRow').hidden=state.representation!=='slice';$('animateRow').hidden=state.representation!=='motif';$('sliceFollowRow').hidden=state.representation!=='slice';
-syncStats();}
+syncAssetDetails();syncStats();}
 function perspectiveView(){
  // Put the P4 cell center at the current head position. Neither the tracked
  // viewer nor the physical floor is transformed by this command.
  const eye=trackHead?Array.from(trackHead.subarray(12,15)):[player.x,player.y+1.64,player.z];
- Object.assign(state,{representation:'motif',motif:'magnet',quality:'custom',
+ Object.assign(state,{representation:'motif',motif:'magnet',native:false,quality:'custom',
   spherical:true,period:.6,occupancy:.27,radius:8,fadeStart:6,autoFade:true,
   animate:false,grid:false,fadeStyle:'contrast',fadeViewer:false,safety:true});
  $('crystalSystem').value='all';rebuildPointGroups();
@@ -639,7 +769,7 @@ function perspectiveView(){
 }
 function nextMotif(){
  setVal('motif',MOTIFS[(MOTIFS.indexOf(state.motif)+1)%MOTIFS.length]);
- notify('Motif · '+state.motif);
+ notify('Motif · '+(crystals[state.motif]?.label||state.motif));
 }
 function setVal(k,v){if(k==='group'){changeGroup(+v);return;}
  if(k==='radius'||k==='fadeStart'){
@@ -647,6 +777,12 @@ function setVal(k,v){if(k==='group'){changeGroup(+v);return;}
   v=clamp(Math.round(+v),k==='radius'?1:0,MAX_RADIUS);
  }
  if(k==='motif'&&!MOTIFS.includes(v))return;
+ if(k==='volume'&&!VOLUMES.includes(v))return;
+ if(state.native&&['safety','animate','occupancy'].includes(k))return;
+ if(state.native&&(k==='motif'||k==='representation')&&state[k]!==v){
+  state.native=false;state.fadeAnchor=null;
+  changeGroup(state.group);
+ }
  if(k==='period'){
   v=clamp(Number(v),.10,2.5);
   if(!Number.isFinite(v))return;
@@ -668,18 +804,18 @@ function setVal(k,v){if(k==='group'){changeGroup(+v);return;}
  if(k==='representation'&&v!=='motif')state.animate=false;
  if(k==='representation'){state.coverage=v==='slice'?state.densityCoverage:state.sheetOpacity;fixedSectionPose=null;}
  if(k==='quality'){state.quality=v;
-  if(v==='custom'){syncUI();return;}
+  if(v==='custom'){state.dirty=true;syncUI();return;}
   state.autoFade=true;
   const safe=safeCrop();
   const rad=v==='safe'?safe:v==='balanced'?Math.min(7,safe+1):8;
   state.radius=rad;state.fadeStart=Math.max(0,rad-2);state.dirty=true;syncUI();return;}
 state[k]=v;
-if(k==='motif'||k==='occupancy'||k==='safety')if(!grab)resetSeed();
+if(k==='motif'||k==='occupancy'||k==='safety')if(!grab||k==='motif')resetSeed();
 if(k==='representation'&&state.representation==='slice')fixedSectionPose=null;
 if(k==='sliceFollow'&&!v)fixedSectionPose=null;
 if(k==='sliceFollow'&&v)fixedSectionPose=null;
  if(k==='fadeViewer'&&!v){const head=trackHead||mt(player.x,player.y+1.64,player.z);state.fadeAnchor=[head[12],head[13],head[14]];}
-if(k==='volume'){volumeDirty=true;notify('Solid texture · '+v);}
+if(k==='volume'){volumeDirty=true;notify('Solid texture · '+(patterns[v]?.label||v));}
 // The baked volume is expressed in fractional coordinates and independent of cell period.
 if(k==='radius'){
  state.quality='custom';
@@ -693,15 +829,21 @@ const quad=gl.createVertexArray();gl.bindVertexArray(quad);const vq=gl.createBuf
 const menuCanvas=document.createElement('canvas');menuCanvas.width=1200;menuCanvas.height=1520;const ctx=menuCanvas.getContext('2d');const menuTexture=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,menuTexture);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
 const MENU=['Crystal system','Point group','Group','Representation','3D motif / solid material','Pattern pack','Pattern variant','Performance preset','Cell size','Crop radius','Full opacity through','Motif size','Wall opacity','Fade mode','Viewer-centered fade','Lattice guides','Floor comfort surface','Safe starting size','Slice follows headset','Slice distance','Show solid exterior','Generator demonstration','Reference anchor','Spherical motif crop','P4 perspective','Close menu'];
 const ANCHORS=[['volume center',[.5,.5,.5]],['face center',[.5,.5,0]],['cell corner',[0,0,0]],['edge midpoint',[.5,0,0]]];
-function menuValue(k){if(k===0)return GROUPS[state.group].system;if(k===1)return GROUPS[state.group].pointGroup;k-=2;if(k>=16)k++;switch(k){case 0:return '#'+GROUPS[state.group].id+' '+GROUPS[state.group].short;case 1:return state.representation;case 2:return state.representation==='slice'?state.volume:state.motif;
-case 3:return state.family;case 4:return String(state.pattern+1);case 5:return state.quality;case 6:return Math.round(state.period*100)+' cm';
-case 7:return state.radius+' periods'+(heavyCrop()?' · high load':'');case 8:return state.fadeStart+' periods';case 9:return Math.round(state.occupancy*100)+'% of cell';
+function menuCrystal(){return state.representation==='motif'&&crystals[state.motif];}
+function menuValue(k){if(k===0)return GROUPS[state.group].system;if(k===1)return GROUPS[state.group].pointGroup;k-=2;if(k>=16)k++;
+ if(state.native&&[9,15,20].includes(k))return 'n/a';
+ switch(k){case 0:return '#'+GROUPS[state.group].id+' '+GROUPS[state.group].short;case 1:return state.representation;
+ case 2:return state.representation==='slice'?(patterns[state.volume]?.label||state.volume):(crystals[state.motif]?.label||state.motif);
+case 3:return menuCrystal()?(state.native?'ON':'OFF')+' · #'+menuCrystal().group:state.family;
+case 4:return String(state.pattern+1);case 5:return state.quality;case 6:return Math.round(state.period*100)+' cm';
+case 7:return state.radius+' periods'+(cropRadius()<state.radius?' · limited to '+cropRadius():heavyCrop()?' · high load':'');case 8:return state.fadeStart+' periods';case 9:return Math.round(state.occupancy*100)+'% of cell';
 case 10:return state.representation==='sheet'?Math.round(state.coverage*100)+'%':'n/a';case 11:return state.fadeStyle;case 12:return state.fadeViewer?'ON':'OFF';
 case 13:return state.grid?'ON':'OFF';case 14:return state.ground?'ON':'OFF';case 15:return state.safety?'ON':'OFF';
 case 16:return 'Relative';case 17:return state.sliceFollow?'ON':'OFF';case 18:return state.sectionY.toFixed(2)+' m';
 case 19:return state.exterior?'ON':'OFF';case 20:return state.animate&&state.representation==='motif'?'ON':'OFF';
 case 21:return ANCHORS[state.anchor][0];case 22:return state.representation==='motif'?(state.spherical?'ON':'OFF'):'n/a';case 23:return 'Center on magnets';default:return '';}}
-function drawMenu(){ctx.clearRect(0,0,1200,1520);ctx.fillStyle='rgba(7,21,33,.96)';ctx.fillRect(0,0,1200,1520);ctx.strokeStyle='#528d9f';ctx.lineWidth=6;ctx.strokeRect(8,8,1184,1504);ctx.fillStyle='#85ebdf';ctx.font='bold 63px system-ui';ctx.fillText('SPACEGROUP ATLAS',58,110);ctx.fillStyle='#d4e5f4';ctx.font='35px system-ui';ctx.fillText('Room-scale symmetry lab  ·  0.9',60,166);
+function drawMenu(){ctx.clearRect(0,0,1200,1520);ctx.fillStyle='rgba(7,21,33,.96)';ctx.fillRect(0,0,1200,1520);ctx.strokeStyle='#528d9f';ctx.lineWidth=6;ctx.strokeRect(8,8,1184,1504);ctx.fillStyle='#85ebdf';ctx.font='bold 63px system-ui';ctx.fillText('SPACEGROUP ATLAS',58,110);ctx.fillStyle='#d4e5f4';ctx.font='35px system-ui';ctx.fillText('Room-scale symmetry lab  ·  0.9.2',60,166);
+MENU[5]=menuCrystal()?'Native crystal lattice':'Pattern pack';
 MENU.forEach((title,i)=>{const y=216+i*47;ctx.fillStyle=i===state.menuRow?'rgba(55,154,165,.40)':'rgba(0,0,0,0)';ctx.fillRect(35,y-39,1130,48);ctx.fillStyle='#d7e8f8';ctx.font=i===state.menuRow?'bold 28px system-ui':'27px system-ui';ctx.fillText(title,63,y);ctx.fillStyle='#88ecdb';ctx.textAlign='right';ctx.fillText(menuValue(i),1123,y);ctx.textAlign='left';});ctx.font='30px system-ui';ctx.fillStyle='#aacbd4';ctx.fillText('Right stick: navigate / adjust    A: select    B: close',57,1480);
 gl.bindTexture(gl.TEXTURE_2D,menuTexture);gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,false);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,menuCanvas);}
 function anchorFocus(){const [label,p]=ANCHORS[state.anchor];let target=[0,1.5,-1.45];if(trackHead){const dir=norm([-trackHead[8],0,-trackHead[10]]);target=[trackHead[12]+dir[0]*1.15,trackHead[13]-.15,trackHead[14]+dir[2]*1.15];}const desired=cellPosition(p);const d=sub(target,desired);state.origin=add(state.origin,d);state.seed=mm(mt(...d),state.seed);state.dirty=true;notify('Focus · '+label);}
@@ -709,8 +851,8 @@ function menuChange(direction=1){if(state.menuRow===0){systemStep(direction);dra
  switch(k){
  case 0:cycleWithinPointGroup(direction);break;
  case 1:cycle('representation',['motif','sheet','slice']);break;
- case 2:if(state.representation==='slice')cycle('volume',['oak','walnut','strata']);else cycle('motif',MOTIFS);break;
- case 3:cycle('family',['opaque','line']);break;
+ case 2:if(state.representation==='slice')cycle('volume',VOLUMES);else cycle('motif',MOTIFS);break;
+ case 3:if(menuCrystal())toggleLattice();else cycle('family',['opaque','line']);break;
  case 4:setVal('pattern',(state.pattern+direction+5)%5);break;
  case 5:cycle('quality',['safe','balanced','extended','custom']);break;
  case 6:setVal('period',clamp(Math.round((state.period+direction*.05)*20)/20,.1,2.5));break;
@@ -734,16 +876,19 @@ function menuChange(direction=1){if(state.menuRow===0){systemStep(direction);dra
  case 24:state.menu=false;break;
  }drawMenu();}
 function drawQuad(shader,vao,vp,model,tex){gl.useProgram(shader);gl.uniformMatrix4fv(uiU.vp,false,vp);gl.uniformMatrix4fv(uiU.model,false,model);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,tex);gl.uniform1i(uiU.tex,0);gl.bindVertexArray(vao);gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);gl.disable(gl.CULL_FACE);gl.disable(gl.DEPTH_TEST);gl.depthMask(false);gl.drawArrays(gl.TRIANGLES,0,6);gl.depthMask(true);gl.enable(gl.DEPTH_TEST);gl.disable(gl.BLEND);}
-function gpuInverseBasis(loc){const b=GROUPS[state.group].basisInv;
+function gpuInverseBasis(loc){const b=activeGroup().basisInv;
  gl.uniformMatrix3fv(loc,false,new Float32Array([b[0],b[3],b[6],b[1],b[4],b[7],b[2],b[5],b[8]]));}
 function setupMaterial(vp,head,mode){gl.useProgram(meshShader);
+ gl.uniform3fv(mU.eye,head);
  gl.uniformMatrix4fv(mU.vp,false,vp);gl.uniform3f(mU.light,-.47,.81,.33);
  const fadePoint=state.fadeViewer?(trackHead?trackHead.subarray(12,15):head):(state.fadeAnchor||state.origin);
  gl.uniform3fv(mU.fadePoint,fadePoint);
  gl.uniform1i(mU.radial,state.spherical&&state.representation==='motif'?1:0);
  const c=worldFrac(fadePoint);
  gpuInverseBasis(mU.basisInv);gl.uniform3fv(mU.viewer,c);gl.uniform3fv(mU.origin,state.origin);gl.uniform1f(mU.period,state.period);
- gl.uniform1f(mU.s0,state.fadeStart);gl.uniform1f(mU.s1,state.radius);
+ const radius=state.effectiveRadius??state.radius;
+ const fadeStart=radius<state.radius&&state.autoFade?Math.max(0,radius-2):Math.min(state.fadeStart,radius);
+ gl.uniform1f(mU.s0,fadeStart);gl.uniform1f(mU.s1,radius);
  gl.uniform1i(mU.mode,mode===undefined?(state.fadeStyle==='dither'?0:state.fadeStyle==='alpha'?1:state.fadeStyle==='cut'?2:state.fadeStyle==='contrast'?3:4):mode);
  gl.uniform1f(mU.cover,volumeThreshold);gl.uniform1i(mU.txt,0);gl.uniform1i(mU.fill,0);gl.uniform1i(mU.panelSym,0);gl.uniform1i(mU.group,state.group);
  gl.activeTexture(gl.TEXTURE0);gl.uniform1i(mU.tex,0);gl.bindTexture(gl.TEXTURE_2D,texture.forest||null);
@@ -751,9 +896,10 @@ function setupMaterial(vp,head,mode){gl.useProgram(meshShader);
  gl.disable(gl.CULL_FACE);gl.enable(gl.DEPTH_TEST);
 }
 function drawOne(obj,seed,tex,textured,fill,motif){if(!obj?.instances)return;
- gl.uniform1i(mU.order,obj.orbit?GROUPS[state.group].order:0);
- gl.uniformMatrix4fv(mU.seed,false,seed);gl.uniform1i(mU.txt,textured?1:0);
- gl.uniform1i(mU.fill,fill===2?2:(fill?1:0));gl.uniform1i(mU.motif,motif?1:0);
+ gl.uniform1i(mU.order,obj.orbit?activeGroup().order:0);
+ const crystal=state.representation==='motif'&&crystals[state.motif];
+ gl.uniformMatrix4fv(mU.seed,false,seed);gl.uniform1i(mU.txt,textured?(crystal?2:1):0);
+ gl.uniform1i(mU.fill,fill===2?2:(fill?1:0));gl.uniform1i(mU.motif,motif?(state.native?2:1):0);
  gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,tex||texture.forest);
  gl.bindVertexArray(obj.vao);
  gl.drawElementsInstanced(gl.TRIANGLES,obj.count,obj.indexType||gl.UNSIGNED_SHORT,0,obj.instances);
@@ -770,7 +916,8 @@ function drawMeshes(vp,head){if(state.representation==='sheet'&&sheetRecordsSort
  drawOne(rods,mid(),null,false,false,false);
  if(state.representation==='motif'){
   if(state.fadeStyle==='alpha'){gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);gl.depthMask(false);}
-  drawOne(motifs[state.motif],state.seed,motifs[state.motif]?.texture,true,false,true);
+  const model=activeModel();
+  drawOne(model,state.seed,model?.texture,true,false,true);
   if(state.fadeStyle==='alpha'){gl.depthMask(true);gl.disable(gl.BLEND);}
  }else if(state.representation==='sheet'){
   // Draw the Voronoi/Dirichlet fundamental-domain face network in every cell,
@@ -846,7 +993,9 @@ function turnAroundHead(delta,tracking){const before=headFromTracking(tracking),
 function pick(rayOrigin,rayDirection){if(state.representation!=='motif')return null;const r=state.occupancy*.85;let best=null,tbest=Infinity;
 for(const o of nearbyInstances(rayOrigin,6.2)){const center=o.center;const v=sub(center,rayOrigin),t=v.reduce((s,x,i)=>s+x*rayDirection[i],0);if(t<-.2||t>6)continue;const distance2=len(sub(v,scale(rayDirection,t)));if(distance2>Math.max(.045,r))continue;if(t<tbest){tbest=t;best=o;}}
 return best;}
-function toggleGrab(rayOrigin,rayDirection,head){if(grab){grab=null;state.dirty=true;state.animBase=new Float32Array(state.seed);state.animPhase=0;notify('Motif released · exact orbit retained');return;}let picked=pick(rayOrigin,rayDirection);
+function toggleGrab(rayOrigin,rayDirection,head){
+ if(state.native){notify('Return to fragments to grab a crystal');return;}
+ if(grab){grab=null;state.dirty=true;state.animBase=new Float32Array(state.seed);state.animPhase=0;notify('Motif released · exact orbit retained');return;}let picked=pick(rayOrigin,rayDirection);
 if(!picked){ // Accessibility fallback: pick nearest copy within 0.65 m of body.
   let dmin=.65;for(const o of nearbyInstances(head.slice(12,15),.65)){const c=o.center,d=len(sub(c,[head[12],head[13],head[14]]));if(d<dmin){dmin=d;picked=o;}}
 }
@@ -987,9 +1136,10 @@ function wire(){
  
 for(const [name,fn] of Object.entries({group:v=>setVal('group',+v),representation:v=>setVal('representation',v),motif:v=>setVal('motif',v),volume:v=>setVal('volume',v),family:v=>setVal('family',v),pattern:v=>setVal('pattern',+v),coverage:v=>setVal('coverage',+v/100),period:v=>setVal('period',+v),radius:v=>setVal('radius',+v),fadeStart:v=>setVal('fadeStart',+v),occupancy:v=>setVal('occupancy',+v/100),sectionY:v=>setVal('sectionY',+v),fadeStyle:v=>setVal('fadeStyle',v),quality:v=>setVal('quality',v)}))$(name).addEventListener('input',e=>fn(e.target.value));
 $('perspective').onclick=perspectiveView;
+$('nativeLattice').onclick=toggleLattice;
 for(const k of ['spherical','safety','fadeViewer','grid','ground','animate','sliceFollow','exterior'])$(k).addEventListener('change',e=>setVal(k,e.target.checked));$('reset').onclick=resetAll;$('enter').onclick=enter;
 window.addEventListener('keydown',e=>{if(e.target instanceof HTMLInputElement||e.target instanceof HTMLSelectElement)return;keys.add(e.code);if(e.repeat)return;if(e.code==='BracketRight')changeGroup(state.group+1);if(e.code==='BracketLeft')changeGroup(state.group-1);if(e.code==='KeyM')nextMotif();if(e.code==='KeyH'){const head=mm(mt(player.x,player.y+1.64,player.z),ry(player.yaw));openMenu(head);}if(e.code==='KeyC'||e.code==='KeyV'){const h=mm(mt(player.x,player.y+1.64,player.z),ry(player.yaw));toggleGrab([h[12],h[13],h[14]],norm([-h[8],0,-h[10]]),h);}});
 window.addEventListener('keyup',e=>keys.delete(e.code));cv.addEventListener('pointerdown',e=>{drag=true;dragLast=[e.clientX,e.clientY];cv.setPointerCapture(e.pointerId);});cv.addEventListener('pointermove',e=>{if(!drag)return;player.yaw-=(e.clientX-dragLast[0])*.005;player.pitch=clamp(player.pitch-(e.clientY-dragLast[1])*.005,-1.25,1.25);dragLast=[e.clientX,e.clientY];});cv.addEventListener('pointerup',()=>drag=false);}
 try{syncUI();loadAssets().catch(error);requestAnimationFrame(desktop);}catch(e){error(e);}
-window.SPACEGROUP_DEBUG={GROUPS,state,closure,compose,key,cellOp,point,mm,resetAll,regen,changeGroup,canonicalKey,defaultSize,detR,get floorSource(){return floorSource},get volumeTexture(){return volumeTexture},getGLError(){return gl.getError()},get materialNames(){return Object.keys(solidVolumes)},get canonicalCache(){return canonicalCache},get faceStats(){return window.SPACEGROUP_FUNDAMENTAL_FACES.map(x=>({facets:x.facets,triangles:x.i.length/3}))},get sheetCount(){return sheetMeshes[state.group]?.instances||0},get sheetTexture(){return texture[state.family+state.pattern]||null},setVal,render};
+window.SPACEGROUP_DEBUG={GROUPS,state,closure,compose,key,cellOp,point,mm,resetAll,regen,changeGroup,canonicalKey,defaultSize,detR,get floorSource(){return floorSource},get volumeTexture(){return volumeTexture},getGLError(){return gl.getError()},get materialNames(){return loading?[]:VOLUMES.slice()},get canonicalCache(){return canonicalCache},get faceStats(){return window.SPACEGROUP_FUNDAMENTAL_FACES.map(x=>({facets:x.facets,triangles:x.i.length/3}))},get sheetCount(){return sheetMeshes[state.group]?.instances||0},get sheetTexture(){return texture[state.family+state.pattern]||null},menuChange,setVal,render};
 })();

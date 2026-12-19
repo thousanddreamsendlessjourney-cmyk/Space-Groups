@@ -25,9 +25,9 @@ with sync_playwright() as pw:
  HTMLCanvasElement.prototype.getContext=function(t,...args){if(t==='webgl2')return gl;return orig.call(this,t,...args)};
  })();'''
  p.add_script_tag(content=patch)
- for x in ['assets-inline.js','volume-inline.js','spacegroups-data.js','fundamental-faces.js','main.js']:
+ for x in ['assets-inline.js','volume-inline.js','spacegroups-data.js','fundamental-faces.js','crystals.js','section-patterns.js','main.js']:
   t=time.monotonic();p.add_script_tag(content=(root/x).read_text());print('loaded',x,round(time.monotonic()-t,2),flush=True)
- try:p.wait_for_function('window.SPACEGROUP_DEBUG && window.SPACEGROUP_DEBUG.materialNames.length===3',timeout=60000)
+ try:p.wait_for_function('window.SPACEGROUP_DEBUG && window.SPACEGROUP_DEBUG.materialNames.length===9',timeout=60000)
  except Exception as e:print('FAILED',str(e)[:500]);print('error box',p.locator('#error').text_content());print('PAGE ERR',errors[:5]);raise
  print('init',p.evaluate('''() => ({len:SPACEGROUP_DEBUG.GROUPS.length,selected:SPACEGROUP_DEBUG.state.group,symbol:SPACEGROUP_DEBUG.GROUPS[SPACEGROUP_DEBUG.state.group].symbol,opts:document.querySelectorAll('#group option').length})'''),flush=True)
  assert p.evaluate('SPACEGROUP_DEBUG.GROUPS.length')==230
@@ -96,7 +96,7 @@ with sync_playwright() as pw:
  }''') == [16,14,51200]
  p.locator('#fadeStart').evaluate("e=>{e.value='16';e.dispatchEvent(new Event('input'))}")
  assert p.evaluate(f'{d}.state.fadeStart')==16
- for name in ['diamond','frame','tripod','archer','target','tree','magnet']:
+ for name in ['diamond','frame','tripod','amethyst','topaz','rutile','graphite','pyrite','fluorite','halite','archer','target','tree','magnet']:
   p.keyboard.press('m')
   assert p.evaluate(f'{d}.state.motif')==name
   assert p.locator('#motif').input_value()==name
@@ -111,7 +111,28 @@ with sync_playwright() as pw:
    d.setVal('quality','safe');d.changeGroup(224);d.resetAll();d.regen();
  }''')
  assert p.evaluate(f'{d}.state.sceneCount')==192
- print('P4 perspective, seven motifs, maximum radius and wrapped Fm-3m orbit pass',flush=True)
+ print('P4 perspective, fourteen motifs, maximum radius and wrapped Fm-3m orbit pass',flush=True)
+ assert p.evaluate('''() => {
+  const d=SPACEGROUP_DEBUG,s=d.state;
+  d.setVal('grid',false);
+  for(const [id,c] of Object.entries(ATLAS_CRYSTALS.catalog)){
+   d.setVal('motif',id);
+   document.getElementById('nativeLattice').click();
+   d.regen();
+   if(!s.native||s.group!==c.group-1||!s.sceneCount)return false;
+   d.changeGroup(229);d.regen();
+   if(s.native||s.motif!==id||!s.sceneCount)return false;
+  }
+  s.menuRow=5;d.menuChange(1);
+  if(!s.native)return false;
+  d.setVal('representation','slice');
+  s.menuRow=4;
+  const visited=new Set();
+  for(let i=0;i<d.materialNames.length;i++){
+   d.menuChange(1);d.regen();visited.add(s.volume);
+  }
+  return !s.native&&visited.size===9&&d.canonicalCache.size===1;
+ }''')
  print('errors',errors[:4],flush=True)
  assert not errors
  b.close()

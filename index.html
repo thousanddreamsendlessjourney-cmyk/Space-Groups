@@ -2,13 +2,13 @@
 <html lang="en">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#08111d"><title>Spacegroup Atlas · Symmetry Lab 0.9</title>
-<link rel="stylesheet" href="style.css?v=0.9.1">
+<meta name="theme-color" content="#08111d"><title>Spacegroup Atlas · Symmetry Lab 0.9.2</title>
+<link rel="stylesheet" href="style.css?v=0.9.2">
 </head>
 <body>
 <canvas id="scene" aria-label="Interactive symmetry laboratory"></canvas>
 <section id="panel" aria-label="Laboratory controls">
-  <header><div class="eyebrow">QUEST 3 · WEBXR</div><h1>SPACEGROUP <em>ATLAS</em></h1><div class="version">SYMMETRY LAB · VERSION 0.9</div></header>
+  <header><div class="eyebrow">QUEST 3 · WEBXR</div><h1>SPACEGROUP <em>ATLAS</em></h1><div class="version">SYMMETRY LAB · VERSION 0.9.2</div></header>
   <div class="scroll">
     <p class="info">All 230 crystallographic space groups, organized by crystal system. Cell period scales the whole specimen (including motifs) around its fixed origin; the camera and tracked floor do not move.</p>
     <div class="field"><label for="crystalSystem">Crystal system</label><select id="crystalSystem"><option value="all">All seven systems</option></select></div>
@@ -29,10 +29,28 @@
         <option value="diamond">Diamond · octahedral</option>
         <option value="frame">Square frame · fourfold</option>
         <option value="tripod">Tripod · handed axes</option>
+        <optgroup id="crystalOptions" label="Crystals · ball and stick"></optgroup>
       </select>
+      <div id="crystalDetails" class="group-details" aria-live="polite" hidden>
+        <strong id="crystalTitle"></strong>
+        <div id="atomKey"></div>
+        <div id="crystalHint"></div>
+        <button type="button" id="nativeLattice" class="secondary"></button>
+      </div>
       <button id="perspective" class="secondary" type="button">P4 perspective · center on magnets</button>
     </div>
-    <div class="field" id="volumeRow"><label for="volume">3D solid material · adapted</label><select id="volume"><option value="oak">Oak · bent growth rings</option><option value="walnut">Walnut · dark burl / knots</option><option value="strata">Strata · intersecting stone layers</option></select></div>
+    <div class="field" id="volumeRow">
+      <label for="volume">3D solid material</label>
+      <select id="volume">
+        <optgroup id="sectionOptions" label="Orientation studies"></optgroup>
+        <optgroup label="Natural textures">
+          <option value="oak" selected>Oak · bent growth rings</option>
+          <option value="walnut">Walnut · dark burl / knots</option>
+          <option value="strata">Strata · intersecting stone layers</option>
+        </optgroup>
+      </select>
+      <div id="volumeHint" class="group-details" hidden></div>
+    </div>
     <div class="field" id="familyRow"><label for="family">Kenney texture collection</label><select id="family"><option value="opaque">Opaque geometric patterns</option><option value="line">Line patterns</option></select></div>
     <div class="field" id="textureRow"><label for="pattern">Texture variant</label><select id="pattern"><option value="0">Pattern A</option><option value="1">Pattern B</option><option value="2">Pattern C</option><option value="3">Pattern D</option><option value="4">Pattern E</option></select></div>
     <div class="range" id="coverageRow"><label for="coverage"><span id="coverageLabel">Wall opacity</span> <b id="coverageValue">80%</b></label><input id="coverage" type="range" min="2" max="100" step="2" value="22"></div>
@@ -57,5 +75,7 @@
 <script src="volume-inline.js?v=0.9"></script>
 <script src="spacegroups-data.js?v=0.9"></script>
 <script src="fundamental-faces.js?v=0.9"></script>
-<script src="main.js?v=0.9.1" defer></script>
+<script src="crystals.js?v=0.9.2"></script>
+<script src="section-patterns.js?v=0.9.2"></script>
+<script src="main.js?v=0.9.2" defer></script>
 </body></html>
